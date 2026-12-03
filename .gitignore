@@ -1,0 +1,43 @@
+# Build outputs
+build/
+build-*/
+out/
+dist/
+
+# CMake / compiler artifacts
+CMakeFiles/
+CMakeCache.txt
+CMakeUserPresets.json
+cmake_install.cmake
+compile_commands.json
+*.o
+*.obj
+*.a
+*.lib
+*.so
+*.dylib
+*.dll
+*.exe
+*.pdb
+*.ilk
+*.wasm
+*.js.mem
+*.data
+
+# Local dependencies / tool caches
+third_party/dawn/
+.cache/
+.deps/
+
+# Editor / OS
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Temporary outputs / screenshots
+tmp/
+*.tmp.png
