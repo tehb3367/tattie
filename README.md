@@ -40,7 +40,8 @@ cmake --build --preset web
 tattie/
 ├── CMakeLists.txt      # Cross-platform native + Emscripten build
 ├── CMakePresets.json   # debug / release / web presets
-├── CLAUDE.md           # Agent guide and engine invariants
+├── AGENTS.md           # Agent guide and engine invariants (Claude, Gemini, others)
+├── CLAUDE.md           # Imports AGENTS.md for Claude Code
 ├── docs/
 │   └── plan.md         # Full architecture & phase roadmap
 └── src/
