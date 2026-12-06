@@ -6,7 +6,7 @@ Read [docs/plan.md](docs/plan.md) for the full design and phase checklists.
 
 ## Current Phase
 
-**Phase 0: Skeleton** — cross-platform CMake build, prebuilt Dawn + SDL3 surface adapter, decoupled headless `WGPUDevice`, native & browser triangle, and `tattie build`.
+**Phase 2: 3D basics and toon renderer** — glTF meshes and textures, orbit and follow cameras, ramp-based toon lighting with rim light, outlines, shadows, and the style file. Phases 0 and 1 are done on macOS and the web; the Windows build is still unverified.
 
 ## Hard Invariants
 
@@ -30,3 +30,7 @@ cmake --build --preset release
 emcmake cmake --preset web
 cmake --build --preset web
 ```
+
+## Git
+
+Work directly on `main`: commit and push to `main` unless told otherwise. Do not create feature branches or PRs by default.

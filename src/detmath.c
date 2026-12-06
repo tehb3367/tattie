@@ -1,0 +1,160 @@
+#include "detmath.h"
+
+#include <math.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <string.h>
+
+#define FLOAT_PI_OVER_4 0x1.921fb6p-1f
+#define PI_SCALED_BY_2_POW_MINUS_63 0x1.921fb54442d18p-62
+#define DEGREES_TO_RADIANS 0x1.1df46a2529d39p-6
+#define FLOAT_EXPONENT_BIAS_AND_MANTISSA 150
+#define TWO_OVER_PI_WINDOW_ORIGIN 30
+#define QUADRANT_FRACTION_BITS 62u
+#define QUIET_NAN_FLOAT_BITS UINT32_C(0x7fc00000)
+#define QUIET_NAN_DOUBLE_BITS UINT64_C(0x7ff8000000000000)
+
+static const uint32_t two_over_pi_words[] = {
+    0x00000000u, 0xa2f9836eu, 0x4e441529u, 0xfc2757d1u, 0xf534ddc0u,
+    0xdb629599u, 0x3c439041u, 0xfe5163abu, 0xdebbc561u,
+};
+
+static const double sin_coefficients[] = {
+    -0x1.5555555555555p-3, 0x1.1111111111111p-7,  -0x1.a01a01a01a01ap-13,
+    0x1.71de3a556c734p-19, -0x1.ae64567f544e4p-26, 0x1.6124613a86d09p-33,
+    -0x1.ae7f3e733b81fp-41, 0x1.952c77030ad4ap-49,
+};
+
+static const double cos_coefficients[] = {
+    -0x1.0000000000000p-1, 0x1.5555555555555p-5,  -0x1.6c16c16c16c17p-10,
+    0x1.a01a01a01a01ap-16, -0x1.27e4fb7789f5cp-22, 0x1.1eed8eff8d898p-29,
+    -0x1.93974a8c07c9dp-37, 0x1.ae7f3e733b81fp-45, -0x1.6827863b97d97p-53,
+};
+
+static float quiet_nan_float(void) {
+    uint32_t bits = QUIET_NAN_FLOAT_BITS;
+    float value;
+    memcpy(&value, &bits, sizeof value);
+    return value;
+}
+
+static double quiet_nan_double(void) {
+    uint64_t bits = QUIET_NAN_DOUBLE_BITS;
+    double value;
+    memcpy(&value, &bits, sizeof value);
+    return value;
+}
+
+static double polynomial(const double *coefficients, size_t count, double z) {
+    double sum = coefficients[count - 1u];
+    for (size_t i = count - 1u; i > 0u; --i) {
+        sum = sum * z + coefficients[i - 1u];
+    }
+    return sum;
+}
+
+static double sin_kernel(double r) {
+    double z = r * r;
+    return r + (r * z) * polynomial(sin_coefficients, sizeof sin_coefficients / sizeof(double), z);
+}
+
+static double cos_kernel(double r) {
+    double z = r * r;
+    return 1.0 + z * polynomial(cos_coefficients, sizeof cos_coefficients / sizeof(double), z);
+}
+
+static void quadrant_sincos(double r, unsigned int quadrant, double *out_sin, double *out_cos) {
+    double s = sin_kernel(r);
+    double c = cos_kernel(r);
+    switch (quadrant & 3u) {
+    case 0u:
+        *out_sin = s;
+        *out_cos = c;
+        break;
+    case 1u:
+        *out_sin = c;
+        *out_cos = -s;
+        break;
+    case 2u:
+        *out_sin = -s;
+        *out_cos = -c;
+        break;
+    default:
+        *out_sin = -c;
+        *out_cos = s;
+        break;
+    }
+}
+
+static uint32_t two_over_pi_window(unsigned int bit) {
+    unsigned int word = bit / 32u;
+    unsigned int shift = bit % 32u;
+    uint64_t pair = ((uint64_t)two_over_pi_words[word] << 32) | two_over_pi_words[word + 1u];
+    return (uint32_t)(pair >> (32u - shift));
+}
+
+static double reduce_quadrants(float magnitude, unsigned int *out_quadrant) {
+    uint32_t bits;
+    memcpy(&bits, &magnitude, sizeof bits);
+    int exponent = (int)((bits >> 23) & 0xffu) - FLOAT_EXPONENT_BIAS_AND_MANTISSA;
+    uint64_t mantissa = (uint64_t)((bits & 0x7fffffu) | 0x800000u);
+    unsigned int origin = (unsigned int)(exponent + TWO_OVER_PI_WINDOW_ORIGIN);
+    uint64_t high = mantissa * two_over_pi_window(origin);
+    uint64_t middle = mantissa * two_over_pi_window(origin + 32u);
+    uint64_t low = mantissa * two_over_pi_window(origin + 64u);
+    uint64_t turns = (high << 32) + middle + (low >> 32);
+    uint64_t quadrant = (turns + (UINT64_C(1) << (QUADRANT_FRACTION_BITS - 1u))) >>
+                        QUADRANT_FRACTION_BITS;
+    uint64_t fraction = turns - (quadrant << QUADRANT_FRACTION_BITS);
+    double signed_fraction = fraction >= (UINT64_C(1) << 63)
+                                 ? -(double)(~fraction + 1u)
+                                 : (double)fraction;
+    *out_quadrant = (unsigned int)(quadrant & 3u);
+    return signed_fraction * PI_SCALED_BY_2_POW_MINUS_63;
+}
+
+void tt_sincosf(float x, float *out_sin, float *out_cos) {
+    if (isnan(x) || isinf(x)) {
+        *out_sin = quiet_nan_float();
+        *out_cos = quiet_nan_float();
+        return;
+    }
+    float magnitude = fabsf(x);
+    unsigned int quadrant = 0u;
+    double r = (double)magnitude;
+    if (!(magnitude < FLOAT_PI_OVER_4)) {
+        r = reduce_quadrants(magnitude, &quadrant);
+    }
+    double s;
+    double c;
+    quadrant_sincos(r, quadrant, &s, &c);
+    *out_sin = (float)(signbit(x) ? -s : s);
+    *out_cos = (float)c;
+}
+
+float tt_sinf(float x) {
+    float s;
+    float c;
+    tt_sincosf(x, &s, &c);
+    return s;
+}
+
+float tt_cosf(float x) {
+    float s;
+    float c;
+    tt_sincosf(x, &s, &c);
+    return c;
+}
+
+void tt_sincos_degrees(double degrees, double *out_sin, double *out_cos) {
+    if (isnan(degrees) || isinf(degrees)) {
+        *out_sin = quiet_nan_double();
+        *out_cos = quiet_nan_double();
+        return;
+    }
+    double reduced = fmod(degrees, 360.0);
+    double quarter_turns = nearbyint(reduced / 90.0);
+    double radians = (reduced - quarter_turns * 90.0) * DEGREES_TO_RADIANS;
+    int quadrant = ((int)quarter_turns % 4 + 4) % 4;
+    quadrant_sincos(radians, (unsigned int)quadrant, out_sin, out_cos);
+}

@@ -1,0 +1,30 @@
+// Screenshot tests for tests/scenes/cameras.jsonc.
+//
+// A { "shot": ... } expectation renders the case's world after "frames"
+// ticks (headless GPU, no window) and compares it with a golden PNG. These
+// only run with 'tattie test --visual'; plain 'tattie test' reports them as
+// skipped. Record or re-record goldens with 'tattie test --visual --update'.
+{
+  "version": 1,
+  "scene": "scenes/cameras.jsonc",
+  "frames": 0,
+  "cases": [
+    {
+      "name": "front camera is the default",
+      // No "camera": the scene's first camera entity ("front"). Default size 480x270.
+      "expect": [{ "shot": "golden/cameras-front.png" }],
+    },
+    {
+      "name": "top camera",
+      "expect": [{ "shot": "golden/cameras-top.png", "camera": "top", "size": [256, 256] }],
+    },
+    {
+      "name": "top camera after the cube turns 45 degrees",
+      "frames": 30,
+      "expect": [
+        { "entity": "cube", "transform.rotation": [0, 45, 0] },
+        { "shot": "golden/cameras-top-turned.png", "camera": "top", "size": [256, 256] },
+      ],
+    },
+  ],
+}

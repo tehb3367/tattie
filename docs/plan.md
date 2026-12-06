@@ -64,6 +64,7 @@ The real command will be `tattie`. This plan writes `engine` as a placeholder.
 | Command | What it does | Output |
 | --- | --- | --- |
 | `engine build [--web]` | Compiles the native or web build | Errors as `file:line: message` |
+| `engine serve [--port <n>]` | Serves the web build on `127.0.0.1` so a browser can open it | The URL, then a log line per request |
 | `engine check [path]` | Validates scenes, worlds, characters and shaders | Each problem with file, line and a fix hint |
 | `engine shot <scene> --cam <name> -o out.png` | Renders one frame without opening a window | A PNG that Claude reads |
 | `engine inspect <scene> [--entity <id>]` | Lists entities and their components | JSON |
@@ -136,31 +137,31 @@ The checklists for each phase follow.
 ### Phase 0: Skeleton
 
 - [ ] CMake project that builds on the Mac and the Windows PC
-- [ ] Set up prebuilt Dawn binaries and SDL3, plus the small adapter that gives SDL3 a WebGPU surface
-- [ ] Decouple `WGPUDevice` initialization from SDL3 window creation so headless mode works cleanly
-- [ ] Window, clear colour, then a triangle natively
-- [ ] The same triangle in the browser through Emscripten
-- [ ] `engine` binary with a `build` subcommand
-- [ ] Warnings as errors, plus an ASan/UBSan debug build
+- [x] Set up prebuilt Dawn binaries and SDL3, plus the small adapter that gives SDL3 a WebGPU surface
+- [x] Decouple `WGPUDevice` initialization from SDL3 window creation so headless mode works cleanly
+- [x] Window, clear colour, then a triangle natively
+- [x] The same triangle in the browser through Emscripten
+- [x] `engine` binary with a `build` subcommand
+- [x] Warnings as errors, plus an ASan/UBSan debug build
 
 **Done when** one codebase draws the triangle natively and in Chrome and Safari, one command each.
 
 ### Phase 1: Agent loop
 
-- [ ] ECS core: entities, components and systems
-- [ ] Offscreen rendering and `engine shot` writing a PNG
-- [ ] First JSONC scene format describing entities and components, and `engine check` with `file:line` errors
-- [ ] `engine inspect` with JSON output
-- [ ] Fixed timestep, seeded randomness and `engine run --frames`
-- [ ] `engine view` with reload on file change, and `engine ctl`
-- [ ] `engine agent install` writing the skill and the PostToolUse, Stop and SessionStart hooks
-- [ ] `engine test` with deterministic simulation tests by default, plus `--visual` with a loose tolerance/perceptual diff for screenshot comparison
+- [x] ECS core: entities, components and systems
+- [x] Offscreen rendering and `engine shot` writing a PNG
+- [x] First JSONC scene format describing entities and components, and `engine check` with `file:line` errors
+- [x] `engine inspect` with JSON output
+- [x] Fixed timestep, seeded randomness and `engine run --frames`
+- [x] `engine view` with reload on file change, and `engine ctl`
+- [x] `engine agent install` writing the skill and the PostToolUse, Stop and SessionStart hooks
+- [x] `engine test` with deterministic simulation tests by default, plus `--visual` with a loose tolerance/perceptual diff for screenshot comparison
 
 **Done when** Claude Code can edit a scene file, get errors back automatically, screenshot the result and pass the tests, with no help from you.
 
 ### Phase 2: 3D basics and toon renderer
 
-- [ ] cglm for vectors, matrices and quaternions
+- [x] cglm for vectors, matrices and quaternions (pulled in early for `shot` in Phase 1)
 - [ ] glTF mesh loading with cgltf, plus textures
 - [ ] Orbit and follow cameras, depth buffer
 - [ ] Toon lighting from a ramp texture, rim light

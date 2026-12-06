@@ -1,0 +1,26 @@
+// Golden hashes for tests/scenes/tumble.jsonc.
+//
+// The hash covers every live entity's components (as serialized through the
+// schema), the frame counter and the RNG state. It must be identical in debug
+// and release builds and on every CPU. If one of these fails on a single
+// platform, some simulation math is not deterministic there.
+//
+// If a deliberate change to the simulation moves these, copy the new value
+// from: tattie run tests/scenes/tumble.jsonc --frames <n> --json
+{
+  "version": 1,
+  "scene": "scenes/tumble.jsonc",
+  "cases": [
+    { "name": "Euler angles load identically", "frames": 0, "expect": [{ "hash": "dac8c277381f150b" }] },
+    { "name": "one second of tumbling", "frames": 60, "expect": [{ "hash": "ce9ae8d3b535ec38" }] },
+    { "name": "ten seconds of tumbling", "frames": 600, "expect": [{ "hash": "3eb560d9e68b7802" }] },
+    {
+      "name": "one minute of tumbling",
+      "frames": 3600,
+      "expect": [
+        { "hash": "b6eab23f1d09c86a" },
+        { "entity_count": 24 },
+      ],
+    },
+  ],
+}

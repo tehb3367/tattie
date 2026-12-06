@@ -1,0 +1,80 @@
+// Deterministic simulation tests for scenes/demo.jsonc.
+//
+// Each case loads the scene into a fresh world, steps it headless for
+// "frames" fixed ticks and then checks every expectation in "expect".
+// Field values use the same names and units as scene files (rotation in
+// Euler XYZ degrees or as an [x, y, z, w] quaternion, angular velocity in
+// degrees per second). Numbers pass within "tolerance" (default 1e-4,
+// in the field's units; rotations compare by the angle between them).
+// A { "shot": "golden/<name>.png" } expectation compares a screenshot of the
+// same state with a golden image; it only runs with 'tattie test --visual'.
+{
+  "version": 1,
+  "scene": "../scenes/demo.jsonc",
+  "seed": 1,
+  "hz": 60,
+  "cases": [
+    {
+      "name": "frame 0 is the scene as written",
+      "frames": 0,
+      "expect": [
+        { "entity": "spinner", "transform.rotation": [0, 45, 0] },
+        { "entity": "drifter", "transform.position": [-3, 0.5, 2] },
+        { "entity": "drifter", "shape.kind": "sphere", "shape.color": [0.35, 0.6, 0.95] },
+        { "entity": "camera", "camera.fov": 50, "camera.far": 100 },
+        { "entity_count": 6 },
+        { "hash": "38fb1b46d2283dcc" },
+        { "shot": "golden/demo-start.png" },
+      ],
+    },
+    {
+      "name": "one second at 60 Hz",
+      "frames": 60,
+      "expect": [
+        // 45 degrees + 90 deg/s for one second.
+        { "entity": "spinner", "transform.rotation": [0, 135, 0], "transform.position": [0, 1, 0] },
+        // -3 + 0.5 units/s for one second, while pitching 30 deg/s.
+        { "entity": "drifter", "transform.position": [-2.5, 0.5, 2], "transform.rotation": [30, 0, 0] },
+        { "entity": "drifter", "velocity.linear": [0.5, 0, 0], "velocity.angular": [30, 0, 0] },
+        // No velocity component, so the movement system leaves these alone.
+        { "entity": "ground", "transform.scale": [20, 0.1, 20], "transform.rotation": [0, 0, 0, 1] },
+        { "entity": "camera", "transform.rotation": [-15, 0, 0] },
+        { "entity": "ghost", "alive": false },
+        { "entity_count": 6 },
+        { "hash": "31bbbb15ba710b95" },
+        // The spinner has turned a quarter and the drifter has rolled half a unit right.
+        { "shot": "golden/demo-1s.png" },
+      ],
+    },
+    {
+      "name": "ten seconds wraps rotations",
+      "frames": 600,
+      "expect": [
+        // 45 + 900 = 945 degrees, the same rotation as 225.
+        { "entity": "spinner", "transform.rotation": [0, 225, 0] },
+        // 600 small float steps drift by ~0.00015 degrees, so loosen this one check.
+        { "entity": "drifter", "transform.position": [2, 0.5, 2], "transform.rotation": [300, 0, 0], "tolerance": 1e-3 },
+        { "hash": "b7db672d5a6e59a3" },
+      ],
+    },
+    {
+      "name": "120 Hz reaches the same state with a different hash",
+      "hz": 120,
+      "frames": 120,
+      "expect": [
+        { "entity": "spinner", "transform.rotation": [0, 135, 0] },
+        { "entity": "drifter", "transform.position": [-2.5, 0.5, 2] },
+        { "hash": "76f716f79ad1cc8c" },
+      ],
+    },
+    {
+      "name": "the seed feeds the hash through the RNG state",
+      "seed": 2,
+      "frames": 60,
+      "expect": [
+        { "entity": "drifter", "transform.position": [-2.5, 0.5, 2] },
+        { "hash": "3fd5479dffb86f71" },
+      ],
+    },
+  ],
+}

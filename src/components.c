@@ -1,0 +1,281 @@
+#include "components.h"
+
+#include <math.h>
+#include <stddef.h>
+#include <string.h>
+
+#include "detmath.h"
+#include "json_out.h"
+
+#define SMALL_ROTATION_ANGLE 1e-9f
+
+static const TtFieldDesc name_fields[] = {
+    {.name = "value",
+     .type = TT_FIELD_STRING,
+     .unit = TT_UNIT_NONE,
+     .offset = offsetof(TtName, value),
+     .capacity = TT_NAME_CAPACITY},
+};
+
+static const TtFieldDesc transform_fields[] = {
+    {.name = "position",
+     .type = TT_FIELD_VEC3,
+     .unit = TT_UNIT_NONE,
+     .offset = offsetof(TtTransform, position),
+     .default_value = {0.0f, 0.0f, 0.0f, 0.0f}},
+    {.name = "rotation",
+     .type = TT_FIELD_QUAT,
+     .unit = TT_UNIT_NONE,
+     .offset = offsetof(TtTransform, rotation_xyzw),
+     .default_value = {0.0f, 0.0f, 0.0f, 1.0f}},
+    {.name = "scale",
+     .type = TT_FIELD_VEC3,
+     .unit = TT_UNIT_NONE,
+     .offset = offsetof(TtTransform, scale),
+     .default_value = {1.0f, 1.0f, 1.0f, 0.0f}},
+};
+
+static const TtFieldDesc velocity_fields[] = {
+    {.name = "linear",
+     .type = TT_FIELD_VEC3,
+     .unit = TT_UNIT_NONE,
+     .offset = offsetof(TtVelocity, linear),
+     .default_value = {0.0f, 0.0f, 0.0f, 0.0f}},
+    {.name = "angular",
+     .type = TT_FIELD_VEC3,
+     .unit = TT_UNIT_DEGREES_PER_SECOND,
+     .offset = offsetof(TtVelocity, angular_radians_per_second),
+     .default_value = {0.0f, 0.0f, 0.0f, 0.0f}},
+};
+
+#define CAMERA_DEFAULT_FOV_RADIANS 1.04719755f
+
+static const TtFieldDesc camera_fields[] = {
+    {.name = "fov",
+     .type = TT_FIELD_FLOAT,
+     .unit = TT_UNIT_DEGREES,
+     .offset = offsetof(TtCamera, fov_radians),
+     .default_value = {CAMERA_DEFAULT_FOV_RADIANS, 0.0f, 0.0f, 0.0f},
+     .has_range = true,
+     .min_value = 1.0,
+     .max_value = 179.0},
+    {.name = "near",
+     .type = TT_FIELD_FLOAT,
+     .unit = TT_UNIT_NONE,
+     .offset = offsetof(TtCamera, near_plane),
+     .default_value = {0.1f, 0.0f, 0.0f, 0.0f},
+     .has_range = true,
+     .min_value = 0.0001,
+     .max_value = 1000000.0},
+    {.name = "far",
+     .type = TT_FIELD_FLOAT,
+     .unit = TT_UNIT_NONE,
+     .offset = offsetof(TtCamera, far_plane),
+     .default_value = {1000.0f, 0.0f, 0.0f, 0.0f},
+     .has_range = true,
+     .min_value = 0.001,
+     .max_value = 10000000.0},
+};
+
+static const char *const shape_kind_names[TT_SHAPE_KIND_COUNT] = {"cube", "sphere", "plane"};
+
+static const TtFieldDesc shape_fields[] = {
+    {.name = "kind",
+     .type = TT_FIELD_STRING,
+     .unit = TT_UNIT_NONE,
+     .offset = offsetof(TtShape, kind),
+     .capacity = TT_SHAPE_KIND_CAPACITY,
+     .default_text = "cube",
+     .choices = shape_kind_names,
+     .choice_count = TT_SHAPE_KIND_COUNT},
+    {.name = "color",
+     .type = TT_FIELD_VEC3,
+     .unit = TT_UNIT_NONE,
+     .offset = offsetof(TtShape, color),
+     .default_value = {0.8f, 0.8f, 0.8f, 0.0f},
+     .has_range = true,
+     .min_value = 0.0,
+     .max_value = 1.0},
+};
+
+static bool validate_camera(const void *data, const TtJsoncValue *value, const char *file,
+                            TtDiagnostics *diags) {
+    const TtCamera *camera = data;
+    if (camera->far_plane > camera->near_plane) {
+        return true;
+    }
+    char near_text[TT_NUMBER_TEXT_CAPACITY];
+    char far_text[TT_NUMBER_TEXT_CAPACITY];
+    tt_format_float(near_text, sizeof near_text, camera->near_plane);
+    tt_format_float(far_text, sizeof far_text, camera->far_plane);
+    tt_diag_add(diags, TT_SEVERITY_ERROR, file, value->line, value->col,
+                "camera 'far' (%s) must be greater than 'near' (%s)", far_text, near_text);
+    tt_diag_hint(diags, "the defaults are \"near\": 0.1 and \"far\": 1000");
+    return false;
+}
+
+static const TtComponentSchema builtin_schemas[] = {
+    {.name = TT_NAME_COMPONENT,
+     .size = sizeof(TtName),
+     .alignment = _Alignof(TtName),
+     .fields = name_fields,
+     .field_count = sizeof name_fields / sizeof name_fields[0],
+     .shorthand = true},
+    {.name = TT_TRANSFORM_COMPONENT,
+     .size = sizeof(TtTransform),
+     .alignment = _Alignof(TtTransform),
+     .fields = transform_fields,
+     .field_count = sizeof transform_fields / sizeof transform_fields[0],
+     .shorthand = false},
+    {.name = TT_VELOCITY_COMPONENT,
+     .size = sizeof(TtVelocity),
+     .alignment = _Alignof(TtVelocity),
+     .fields = velocity_fields,
+     .field_count = sizeof velocity_fields / sizeof velocity_fields[0],
+     .shorthand = false},
+    {.name = TT_CAMERA_COMPONENT,
+     .size = sizeof(TtCamera),
+     .alignment = _Alignof(TtCamera),
+     .fields = camera_fields,
+     .field_count = sizeof camera_fields / sizeof camera_fields[0],
+     .shorthand = false,
+     .validate = validate_camera},
+    {.name = TT_SHAPE_COMPONENT,
+     .size = sizeof(TtShape),
+     .alignment = _Alignof(TtShape),
+     .fields = shape_fields,
+     .field_count = sizeof shape_fields / sizeof shape_fields[0],
+     .shorthand = false},
+};
+
+const TtComponentSchema *tt_builtin_component_schemas(size_t *count) {
+    if (count != NULL) {
+        *count = sizeof builtin_schemas / sizeof builtin_schemas[0];
+    }
+    return builtin_schemas;
+}
+
+static TtComponentId find_or_register(TtWorld *world, const char *name, size_t size,
+                                      size_t alignment) {
+    TtComponentId id = tt_component_find(world, name);
+    if (id != TT_COMPONENT_INVALID) {
+        return tt_component_size(world, id) == size ? id : TT_COMPONENT_INVALID;
+    }
+    return tt_component_register(world, name, size, alignment);
+}
+
+bool tt_builtin_components_register(TtWorld *world, TtBuiltinComponents *out_ids) {
+    TtBuiltinComponents ids;
+    ids.name = find_or_register(world, TT_NAME_COMPONENT, sizeof(TtName), _Alignof(TtName));
+    ids.transform =
+        find_or_register(world, TT_TRANSFORM_COMPONENT, sizeof(TtTransform), _Alignof(TtTransform));
+    ids.velocity =
+        find_or_register(world, TT_VELOCITY_COMPONENT, sizeof(TtVelocity), _Alignof(TtVelocity));
+    if (out_ids != NULL) {
+        *out_ids = ids;
+    }
+    return ids.name != TT_COMPONENT_INVALID && ids.transform != TT_COMPONENT_INVALID &&
+           ids.velocity != TT_COMPONENT_INVALID;
+}
+
+bool tt_builtin_systems_register(TtWorld *world) {
+    return tt_system_register(world, TT_MOVEMENT_SYSTEM, tt_movement_system, NULL);
+}
+
+bool tt_name_set(TtName *name, const char *text) {
+    if (name == NULL) {
+        return false;
+    }
+    memset(name->value, 0, sizeof name->value);
+    if (text == NULL) {
+        return true;
+    }
+    size_t length = strlen(text);
+    bool fits = length < sizeof name->value;
+    size_t copied = fits ? length : sizeof name->value - 1u;
+    memcpy(name->value, text, copied);
+    return fits;
+}
+
+TtTransform tt_transform_identity(void) {
+    TtTransform transform = {
+        .position = {0.0f, 0.0f, 0.0f},
+        .rotation_xyzw = {0.0f, 0.0f, 0.0f, 1.0f},
+        .scale = {1.0f, 1.0f, 1.0f},
+    };
+    return transform;
+}
+
+TtShapeKind tt_shape_kind(const TtShape *shape) {
+    for (int kind = 0; kind < (int)TT_SHAPE_KIND_COUNT; ++kind) {
+        if (strncmp(shape->kind, shape_kind_names[kind], sizeof shape->kind) == 0) {
+            return (TtShapeKind)kind;
+        }
+    }
+    return TT_SHAPE_CUBE;
+}
+
+const char *tt_shape_kind_name(TtShapeKind kind) {
+    return (unsigned int)kind < TT_SHAPE_KIND_COUNT ? shape_kind_names[kind] : "cube";
+}
+
+static void quaternion_multiply(const float a[4], const float b[4], float out[4]) {
+    float x = a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1];
+    float y = a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0];
+    float z = a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3];
+    float w = a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2];
+    out[0] = x;
+    out[1] = y;
+    out[2] = z;
+    out[3] = w;
+}
+
+static void quaternion_normalize(float q[4]) {
+    float length = sqrtf(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]);
+    if (length == 0.0f) {
+        q[0] = 0.0f;
+        q[1] = 0.0f;
+        q[2] = 0.0f;
+        q[3] = 1.0f;
+        return;
+    }
+    for (int i = 0; i < 4; ++i) {
+        q[i] /= length;
+    }
+}
+
+static void integrate_rotation(float rotation_xyzw[4], const float angular[3], float dt) {
+    float speed = sqrtf(angular[0] * angular[0] + angular[1] * angular[1] + angular[2] * angular[2]);
+    float angle = speed * dt;
+    if (angle > SMALL_ROTATION_ANGLE || angle < -SMALL_ROTATION_ANGLE) {
+        float sine;
+        float cosine;
+        tt_sincosf(angle * 0.5f, &sine, &cosine);
+        float half_sine = sine / speed;
+        float step[4] = {
+            angular[0] * half_sine,
+            angular[1] * half_sine,
+            angular[2] * half_sine,
+            cosine,
+        };
+        quaternion_multiply(step, rotation_xyzw, rotation_xyzw);
+    }
+    quaternion_normalize(rotation_xyzw);
+}
+
+void tt_movement_system(TtWorld *world, float dt, void *user) {
+    (void)user;
+    TtComponentId terms[2] = {
+        tt_component_find(world, TT_TRANSFORM_COMPONENT),
+        tt_component_find(world, TT_VELOCITY_COMPONENT),
+    };
+    TtQuery query = tt_query_begin(world, terms, 2u);
+    while (tt_query_next(&query)) {
+        TtTransform *transform = tt_query_term(&query, 0u);
+        const TtVelocity *velocity = tt_query_term(&query, 1u);
+        for (int axis = 0; axis < 3; ++axis) {
+            transform->position[axis] += velocity->linear[axis] * dt;
+        }
+        integrate_rotation(transform->rotation_xyzw, velocity->angular_radians_per_second, dt);
+    }
+}

@@ -1,0 +1,40 @@
+// Two-camera scene for the screenshot tests in tests/cameras.test.jsonc.
+// "front" comes first, so it is the camera used when a shot names none.
+{
+  "version": 1,
+  "entities": [
+    {
+      "name": "floor",
+      "transform": { "scale": [8, 0.1, 8] },
+      "shape": { "kind": "plane", "color": [0.82, 0.8, 0.74] },
+    },
+    // Turns 90 degrees per second, so it reads as a diamond from above after 30 frames.
+    {
+      "name": "cube",
+      "transform": { "position": [0, 0.75, 0], "scale": [1.5, 1.5, 1.5] },
+      "velocity": { "angular": [0, 90, 0] },
+      "shape": { "kind": "cube", "color": [0.9, 0.3, 0.25] },
+    },
+    {
+      "name": "sphere",
+      "transform": { "position": [-2.2, 0.6, 1], "scale": [1.2, 1.2, 1.2] },
+      "shape": { "kind": "sphere", "color": [0.25, 0.5, 0.9] },
+    },
+    {
+      "name": "post",
+      "transform": { "position": [2.2, 1, -1], "scale": [0.6, 2, 0.6] },
+      "shape": { "kind": "cube", "color": [0.95, 0.8, 0.3] },
+    },
+    {
+      "name": "front",
+      "transform": { "position": [0, 2.5, 7], "rotation": [-15, 0, 0] },
+      "camera": { "fov": 50 },
+    },
+    // Looks straight down: the camera's -Z axis pitched onto -Y.
+    {
+      "name": "top",
+      "transform": { "position": [0, 9, 0], "rotation": [-90, 0, 0] },
+      "camera": { "fov": 50 },
+    },
+  ],
+}

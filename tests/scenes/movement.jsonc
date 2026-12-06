@@ -1,0 +1,30 @@
+// Minimal scene for the movement tests in tests/movement.test.jsonc.
+// Each entity exercises one part of tt_movement_system.
+{
+  "version": 1,
+  "entities": [
+    // No velocity component: the movement system must leave it alone.
+    {
+      "name": "anchor",
+      "transform": { "position": [1, 2, 3], "rotation": [10, 20, 30] },
+    },
+    // Linear velocity only, in units per second.
+    {
+      "name": "mover",
+      "transform": { "position": [0, 0, 0] },
+      "velocity": { "linear": [1, 2, -3] },
+    },
+    // Spins about Z at 180 degrees per second.
+    {
+      "name": "roller",
+      "transform": { "position": [0, 5, 0] },
+      "velocity": { "angular": [0, 0, 180] },
+    },
+    // Spins about the diagonal X+Y axis, starting from a non-identity rotation.
+    {
+      "name": "tumbler",
+      "transform": { "rotation": [0, 0, 90] },
+      "velocity": { "angular": [45, 45, 0] },
+    },
+  ],
+}

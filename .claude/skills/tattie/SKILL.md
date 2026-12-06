@@ -1,0 +1,127 @@
+---
+name: tattie
+description: Drive the Tattie C11/WebGPU game engine through its tattie CLI. Use when editing scene or test .jsonc files, building the engine, validating or inspecting scenes, rendering scene screenshots, running headless simulations or tests, or when a tattie hook reports errors.
+metadata:
+  generator: tattie agent install
+  tattie-version: 0.1.0
+  content-hash: fnv1a64:8c128894bafd6f51
+---
+
+# Tattie engine CLI
+
+Run everything from the repo root through the debug binary: `./build/debug/tattie` (`build\debug\tattie.exe` on Windows). If it does not exist yet: `cmake --preset debug && cmake --build --preset debug`.
+
+- Every command accepts `--json`; prefer it when you need to read results programmatically.
+- Exit codes: `0` success, `1` failure (build, validation or test errors), `2` usage error (bad command, flag or argument).
+- Errors print as `file:line:col: error: message`, usually followed by `  hint: ...`. Apply the hint; it names the exact fix.
+- Output is deterministic: the same inputs give byte-identical output.
+
+## Commands
+
+| Command | Use it when |
+| --- | --- |
+| `tattie build [--release \| --web]` | You changed C, CMake or shader code. Configures and builds the `debug` preset by default; compiler errors come back as `file:line:col`. `--web` builds `build/web/tattie.html` with Emscripten, found via `emcmake` on `PATH`, `$EMSDK` or `~/emsdk`. |
+| `tattie check [path...]` | You edited any `.jsonc`. Validates scenes and test files (and the scene each test uses); directories are searched recursively (skipping `build/` and dot-directories); default `.`. |
+| `tattie inspect <scene> [--entity <name>]` | You need the resolved values: defaults filled in, rotations shown as a quaternion plus Euler degrees. |
+| `tattie run <scene> --frames <n> [--seed <u64>] [--hz <ticks/sec>]` | You need the state after `n` fixed ticks (default 60 Hz). Headless and deterministic: prints the simulated time, a 16-hex-digit world `hash` and every live entity. `--input` replays are not available yet. |
+| `tattie shot <scene> [--cam <name>] [-o <out.png>] [--size <W>x<H>] [--frames <n>] [--seed <u64>] [--hz <n>]` | You changed how a scene looks (shapes, colours, transforms, cameras) or rendering code and need to see it. Renders one frame headless (no window) to a PNG, then Read the PNG. Defaults: the first entity with a `camera` in file order, 960x540, `build/shots/<scene>.png` (`build/shots/<scene>-<cam>.png` with `--cam`). `--frames` steps the simulation first, exactly like `run`. Same inputs give byte-identical PNGs on the same machine. `--json` prints the camera, size, shape count (`objects`), `output` path and GPU adapter. |
+| `tattie test [path...] [--visual [--update]]` | You changed behaviour or a scene that tests use. Runs the deterministic simulation tests: every `*.test.jsonc` under `tests/` by default. Prints PASS/FAIL per case with expected vs actual. Screenshot (`shot`) expectations are skipped (`SKIP`, counted, not a failure) unless you pass `--visual`, which also renders them headless and compares them with golden PNGs. `--update` (only with `--visual`) records missing or differing goldens. |
+| `tattie gpu-info` | You need to know which GPU, backend and limits WebGPU sees. Creates a headless device (no window); fails with a clear error if no adapter is available. |
+| `tattie triangle [--frames <n>]` | You changed GPU, surface or window code and need a native smoke test. Opens a window, draws the triangle, quits on Esc/close or after `n` presented frames; `--json` prints the adapter, surface format and pixel size, and frame count. Always pass `--frames` when running it yourself. |
+| `tattie serve [--port <n>] [--dir <path>]` | You need to look at the web build in a browser. Serves `build/web` on `http://127.0.0.1:<n>/` (default 8080, `0` picks a free port; `--json` prints the URL) and blocks until Ctrl-C, so run it in the background and stop it when done. The page runs the viewer on `scenes/demo.jsonc` (bundled into the build at link time, so rebuild with `--web` after editing it; no reload or `ctl` on the web). |
+| `tattie view <scene> [--cam <name>] [--size <W>x<H>] [--frames <n>] [--seed <u64>] [--hz <n>] [--socket <path> \| --no-ctl]` | A person wants to watch a scene live. Opens a window, runs the simulation in real time and reloads (sim back to frame 0, same seed) whenever the scene file changes; if the edit has errors it prints them as `file:line:col` on stderr, shows `ERROR` in the window title and keeps the last good scene until the file is fixed. It blocks until closed, so the user normally runs it in their own terminal; if you start it yourself, run it in the background (or pass `--frames <n>` to auto-quit) and close it with `tattie ctl quit`. Listens on `build/view.sock` for `ctl`; a second viewer in the same project fails with a clear error. |
+| `tattie ctl <command> [--socket <path>]` | A viewer is open and you need to see or drive it. Commands: `status` (scene, frame, fps, paused, camera, last reload result with diagnostics), `screenshot [-o <out.png>]` (renders exactly what the window shows, at its pixel size, through the same renderer; default `build/shots/<scene>-view.png`; Read the PNG it reports), `camera <entity>` / `camera --pos x,y,z --look-at x,y,z` / `camera --reset`, `spawn '<entity json>'` (or `spawn -` for stdin; validated like a scene entity, errors as `<spawn>:line:col`; lost on the next reload, so put permanent entities in the file), `reload`, `pause`, `resume`, `step [n]` (pauses, then advances n ticks), `quit`. Exit 1 with "no viewer is running" when nothing listens. |
+| `tattie agent install [--force]` | Rewrites this skill and the tattie hooks in `.claude/settings.json` to match the binary. |
+
+## Loop
+
+1. Edit a `.jsonc` file. A PostToolUse hook runs `tattie check` on it; if it reports errors, fix them before doing anything else.
+2. `tattie inspect <scene>` to confirm the values you meant.
+3. `tattie run` / `tattie test` to confirm behaviour over time.
+4. `tattie shot <scene>` and Read the PNG it reports to check the scene looks right (shapes where you expect, sensible colours, camera framing). Use `--frames <n>` to see a later moment and `--cam <name>` for another camera.
+   - If the user has a viewer open (`tattie ctl status` exits 0), they are watching the file you edit: after each edit run `tattie ctl status` to confirm the reload succeeded (`reload.ok`), then `tattie ctl screenshot` and Read the PNG to see what they see. Don't start a second viewer; use `ctl camera` to look from another angle instead.
+5. After C/CMake changes, `tattie build`, then `tattie test`. After touching shaders, rendering code or a scene that visual tests use, also run `tattie test --visual` (the Stop hook does not), shoot and look.
+6. When you finish, a Stop hook runs the debug build and `tattie test`. If it blocks with errors, fix them and finish again; never leave the build red.
+
+## Scene files (`.jsonc`)
+
+JSONC: `//` and `/* */` comments and trailing commas are allowed; keys must be double-quoted; duplicate keys are errors. Unknown top-level keys, components and fields are errors (the hint suggests the closest name).
+
+```jsonc
+{
+  "version": 1,
+  "entities": [
+    {
+      "name": "spinner",
+      "transform": { "position": [0, 1, 0], "rotation": [0, 45, 0], "scale": [1, 1, 1] },
+      "velocity": { "linear": [0, 0, 0], "angular": [0, 90, 0] },
+      "shape": { "kind": "cube", "color": [0.95, 0.45, 0.35] },
+    },
+    {
+      "name": "camera",
+      "transform": { "position": [0, 3, 8], "rotation": [-15, 0, 0] },
+      "camera": { "fov": 50 },
+    },
+  ],
+}
+```
+
+- `version` (required): must be `1`. `entities` (optional): array of objects.
+- Each entity's keys are component names. An omitted component is absent; an omitted field takes its default.
+- `name` (required): string, 1 to 63 bytes, unique within the scene. Entities are referred to by name (`inspect --entity`, cameras).
+- `transform`:
+  - `position` `[x, y, z]`, default `[0, 0, 0]`.
+  - `rotation`: either `[x, y, z]` Euler degrees, applied about the fixed X axis, then Y, then Z; or a quaternion `[x, y, z, w]` (normalised on load; zero length is an error). Default identity.
+  - `scale` `[x, y, z]`, default `[1, 1, 1]`.
+- `velocity` (integrated by the `movement` system every fixed tick):
+  - `linear` `[x, y, z]` in units per second, default zeros.
+  - `angular` `[x, y, z]` in degrees per second, default zeros. It is a rotation-rate vector: its direction is the world-space axis and its length the speed.
+- `shape` (drawn by `shot` and `view`; needs a `transform` to be placed, otherwise it sits at the origin):
+  - `kind`: `"cube"` (default; 1 unit wide, centred), `"sphere"` (diameter 1, centred) or `"plane"` (1x1 in X and Z at y = 0, facing +Y; size it with `scale` x and z). Other strings are errors with a did-you-mean hint.
+  - `color` `[r, g, b]`, each 0 to 1, sRGB like a colour picker (`[1, 1, 1]` white), default `[0.8, 0.8, 0.8]`.
+- `camera` (a viewpoint for `shot` and `view`; it looks down the entity's local -Z axis with +Y up, so with no rotation it faces -Z. `rotation: [-15, 0, 0]` tilts it 15 degrees down, `[0, 90, 0]` turns it to face -X):
+  - `fov`: vertical field of view in degrees, 1 to 179, default 60.
+  - `near`, `far`: clip distances, defaults 0.1 and 1000; `far` must be greater than `near`.
+- Rendering is a fixed preview look for now: sky-blue background, one sun from the upper left plus soft ambient light, no shadows or outlines yet (the toon renderer is Phase 2).
+- Numbers must fit a 32-bit float. `scenes/demo.jsonc` uses +Y as up.
+
+## Test files (`*.test.jsonc`, under `tests/`)
+
+```jsonc
+{
+  "version": 1,
+  "scene": "../scenes/demo.jsonc",
+  "frames": 60,
+  "cases": [
+    {
+      "name": "spinner turns 90 degrees in one second",
+      "expect": [
+        { "entity": "spinner", "transform.rotation": [0, 135, 0] },
+        { "entity": "drifter", "transform.position": [-2.5, 0.5, 2], "tolerance": 0.001 },
+        { "entity_count": 4 },
+      ],
+    },
+  ],
+}
+```
+
+- `scene` is relative to the test file. `seed`, `hz`, `frames` and `tolerance` can be set at the top level as defaults or per case; every case needs a `name`, `frames` and a non-empty `expect`.
+- Entity checks name an `entity` plus `"component.field": value` pairs (same units and forms as the scene file) and/or `"alive": true | false`. Numbers match within `tolerance` (a small default, printed in failures; it is in the field's units); rotations match within `tolerance` degrees of angle.
+- World checks go in their own object: `"entity_count": n` or `"hash": "<16 hex digits>"` (copy it from `tattie run <scene> --frames <n> --json`; any change to the simulation changes it).
+- Screenshot checks also go in their own object: `{ "shot": "golden/demo-start.png", "camera": "camera", "size": [480, 270], "threshold": 0.03, "max_diff_ratio": 0.001 }`. Only `shot` is required; the others show their defaults (`camera` defaults to the scene's first camera). The case's `seed`/`hz`/`frames` run first, so the shot shows the state after those frames.
+
+### Visual tests (`tattie test --visual`)
+
+- `shot` is a golden PNG path relative to the test file; keep goldens in `tests/golden/`. Goldens are committed files: create or change them only on purpose.
+- Comparison is perceptual and tolerant, not byte-exact: a pixel counts as changed when its colour differs by more than `threshold` (YIQ perceptual distance, 0 = identical, 1 = black vs white; 0.03 is about 8/255 of brightness) and it is not just a 1-pixel edge shift (those are excused). The shot fails when changed pixels exceed `max_diff_ratio` of the image (0.001 = 0.1%), or when the golden is missing or a different size.
+- On failure it writes `build/test-diffs/<test-file-stem>/<case>-actual.png` (the new render) and `<case>-diff.png` (golden dimmed to grey, changed pixels red, excused edge pixels yellow) and prints both paths with `file:line:col` at the `shot` key. Read both images before deciding: the red areas show what moved or changed colour.
+- New visual test or intended look change: `tattie test --visual --update [path...]` writes missing goldens and re-records failing ones (matching goldens are left untouched) and lists each `wrote <path>`. Read every written PNG to confirm it looks right, then `tattie test --visual` must pass. Never `--update` just to silence a failure you did not intend.
+- `--json` adds `skipped`, a `shots` summary (`total`, `passed`, `failed`, `skipped`, `written`) and per case a `shots` array with `status`, `diff_pixels`, `diff_ratio`, `max_delta`, `edge_pixels`, and the `actual`/`diff` image paths.
+- `tattie check` validates shot keys, sizes, ranges and that the camera exists, and warns when a golden does not exist yet.
+
+## Hooks installed by `tattie agent install`
+
+- PostToolUse (Edit|Write): `tattie agent hook post-tool-use` checks the edited `.jsonc` file; errors arrive as hook feedback.
+- Stop: `tattie agent hook stop` runs `tattie build` and `tattie test` (without `--visual`, so screenshot checks are skipped there); failures block stopping, up to 3 times per turn, and stop early if a retry leaves the same errors.
+- SessionStart: `tattie agent hook session-start` prints the current phase, test status and latest screenshot.
+- The hooks run `build/debug/tattie`. If they report that it is missing, build it.

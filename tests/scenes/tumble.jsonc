@@ -1,0 +1,33 @@
+// Two dozen bodies with arbitrary Euler angles and angular velocities.
+// Used by tests/determinism.test.jsonc: the golden hash only matches if
+// sin/cos and the Euler-to-quaternion conversion are bit-identical across
+// compilers, optimisation levels and CPUs (see src/detmath.c).
+{
+  "version": 1,
+  "entities": [
+    { "name": "body00", "transform": { "position": [-0.952, 1.195, 8.484], "rotation": [-24.732, 5.646, 62.917] }, "velocity": { "linear": [-1.892, 0.071, 0.779], "angular": [421.887, -584.462, -283.102] } },
+    { "name": "body01", "transform": { "position": [-8.187, 6.193, 3.869], "rotation": [-329.846, 347.179, 334.626] }, "velocity": { "linear": [0.924, 0.693, -2.055], "angular": [-698.399, 40.869, -634.246] } },
+    { "name": "body02", "transform": { "position": [-6.196, -5.161, -9.398], "rotation": [-25.967, -42.818, 246.548] }, "velocity": { "linear": [0.115, 0.842, -0.001], "angular": [233.927, -61.445, -319.445] } },
+    { "name": "body03", "transform": { "position": [9.953, 9.914, 6.804], "rotation": [149.623, -133, -194.641] }, "velocity": { "linear": [-1.266, -2.579, 1.598], "angular": [-143.424, 499.08, -163.421] } },
+    { "name": "body04", "transform": { "position": [9.161, 6.946, -9.989], "rotation": [-209.003, 295.396, -21.609] }, "velocity": { "linear": [2.882, -0.615, -2.562], "angular": [186.415, 401.056, -331.523] } },
+    { "name": "body05", "transform": { "position": [-8.257, -3.348, 9.282], "rotation": [185.789, -275.046, -182.601] }, "velocity": { "linear": [-2.394, -2.641, 1.782], "angular": [-464.143, 85.385, -75.708] } },
+    { "name": "body06", "transform": { "position": [-6.186, 4.638, -7.381], "rotation": [103.475, -276.114, -57.056] }, "velocity": { "linear": [-1.723, -1.381, 2.826], "angular": [436.913, -282.031, 554.206] } },
+    { "name": "body07", "transform": { "position": [-5.786, -2.115, 7.088], "rotation": [102.122, -287.76, 352.297] }, "velocity": { "linear": [-1.721, -1.45, 1.636], "angular": [-246.304, -293.292, -614.306] } },
+    { "name": "body08", "transform": { "position": [-8.198, 1.655, -5.14], "rotation": [72.924, -92.373, -33.69] }, "velocity": { "linear": [2.755, -0.098, 0.447], "angular": [527.797, -456.728, -498.045] } },
+    { "name": "body09", "transform": { "position": [8.168, 6.356, -5.01], "rotation": [-223.344, 172.386, 317.092] }, "velocity": { "linear": [-1.82, 2.701, 2.293], "angular": [149.089, -113.102, -570.471] } },
+    { "name": "body10", "transform": { "position": [-9.226, 9.254, -5.232], "rotation": [147.297, -174.973, 233.077] }, "velocity": { "linear": [0.579, -1.239, -1.947], "angular": [317.309, -620.962, -391.109] } },
+    { "name": "body11", "transform": { "position": [1.187, 7.048, 2.286], "rotation": [-158.242, 300.499, -213.135] }, "velocity": { "linear": [-2.901, -1.385, -0.326], "angular": [-632.944, -466.195, -188.949] } },
+    { "name": "body12", "transform": { "position": [1.443, -7.368, -2.757], "rotation": [281.477, 345.955, 112.991] }, "velocity": { "linear": [1.147, 0.507, -2.158], "angular": [-669.484, -694.232, 590.706] } },
+    { "name": "body13", "transform": { "position": [4.019, 9.255, -9.575], "rotation": [98.053, -12.79, 165.959] }, "velocity": { "linear": [-1.087, 2.996, -2.548], "angular": [66.377, 341.288, 576.282] } },
+    { "name": "body14", "transform": { "position": [4.742, 4.074, 5.865], "rotation": [298.802, -106.679, 133.305] }, "velocity": { "linear": [2.405, 2.227, -0.497], "angular": [418.366, 523.401, 104.843] } },
+    { "name": "body15", "transform": { "position": [2.499, -2.353, 1.654], "rotation": [78.384, -302.255, 100.371] }, "velocity": { "linear": [2.96, 2.279, 1.369], "angular": [-160.652, 338.455, 116.572] } },
+    { "name": "body16", "transform": { "position": [-1.19, 6.767, -8.324], "rotation": [180.151, -338.551, 72.925] }, "velocity": { "linear": [-0.114, -1.619, 1.19], "angular": [-3.959, 164.885, 605.469] } },
+    { "name": "body17", "transform": { "position": [-4.883, -9.774, -3.979], "rotation": [128.259, -214.146, -237.883] }, "velocity": { "linear": [2.434, 0.96, -0.348], "angular": [564.087, -249.177, 238.895] } },
+    { "name": "body18", "transform": { "position": [-6.03, -1.382, 6.12], "rotation": [298.239, 273.794, -83.219] }, "velocity": { "linear": [0.499, -1.101, -2.183], "angular": [-5.087, 485.418, 502.157] } },
+    { "name": "body19", "transform": { "position": [4.224, 9, -4.464], "rotation": [-238.227, -35.532, -161.883] }, "velocity": { "linear": [-1.716, -0.516, 0.754], "angular": [-8.819, -265.865, 488.331] } },
+    { "name": "body20", "transform": { "position": [9.641, -0.95, -8.506], "rotation": [-337.33, 268.437, -330.128] }, "velocity": { "linear": [1.252, 0.423, -1.146], "angular": [419.779, -692.476, -524.331] } },
+    { "name": "body21", "transform": { "position": [-0.903, -9.505, 6.593], "rotation": [-189.066, -258.57, -326.201] }, "velocity": { "linear": [0.775, -0.321, 0.78], "angular": [223.262, 442.634, 660.183] } },
+    { "name": "body22", "transform": { "position": [3.69, -6.013, -0.497], "rotation": [-231.346, -352.248, -20.016] }, "velocity": { "linear": [1.285, -1.925, -1.366], "angular": [-222.135, 284.129, 29.409] } },
+    { "name": "body23", "transform": { "position": [2.289, 5.124, -2.13], "rotation": [210.191, 292.491, -297.209] }, "velocity": { "linear": [2.596, 1.334, -2.221], "angular": [-66.908, 180.789, 590.35] } },
+  ],
+}

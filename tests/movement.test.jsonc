@@ -1,0 +1,63 @@
+// Movement system integration tests against a small purpose-built scene.
+{
+  "version": 1,
+  "scene": "scenes/movement.jsonc",
+  // Defaults for every case; a case can override any of them.
+  "frames": 60,
+  "tolerance": 1e-4,
+  "cases": [
+    {
+      "name": "linear velocity integrates position",
+      "expect": [
+        { "entity": "mover", "transform.position": [1, 2, -3] },
+        { "entity": "mover", "transform.rotation": [0, 0, 0] },
+      ],
+    },
+    {
+      "name": "two seconds doubles the distance",
+      "frames": 120,
+      "expect": [
+        { "entity": "mover", "transform.position": [2, 4, -6] },
+      ],
+    },
+    {
+      "name": "a coarse 30 Hz step lands in the same place",
+      "hz": 30,
+      "frames": 30,
+      "expect": [
+        { "entity": "mover", "transform.position": [1, 2, -3] },
+        { "hash": "8538c9dd2b82ae22" },
+      ],
+    },
+    {
+      "name": "angular velocity about one axis",
+      "expect": [
+        { "entity": "roller", "transform.rotation": [0, 0, 180], "transform.position": [0, 5, 0] },
+        // A quaternion and its negation are the same rotation.
+        { "entity": "roller", "transform.rotation": [0, 0, -1, 0] },
+      ],
+    },
+    {
+      "name": "angular velocity about a diagonal axis composes with the start rotation",
+      "expect": [
+        // Start at 90 degrees about Z, then turn 63.64 degrees about (1, 1, 0) / sqrt(2).
+        { "entity": "tumbler", "transform.rotation": [0.5272495, 0, 0.6008361, 0.6008361] },
+        { "entity": "tumbler", "velocity.angular": [45, 45, 0] },
+      ],
+    },
+    {
+      "name": "entities without velocity stay put",
+      "frames": 240,
+      "expect": [
+        { "entity": "anchor", "transform.position": [1, 2, 3], "transform.rotation": [10, 20, 30] },
+        { "entity_count": 4 },
+      ],
+    },
+    {
+      "name": "golden hash after one second",
+      "expect": [
+        { "hash": "a5d20b7563f671b9" },
+      ],
+    },
+  ],
+}
