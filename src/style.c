@@ -29,13 +29,11 @@ static const char *const shadow_keys[] = {
 static const char *const filter_names[] = {"nearest", "linear"};
 static const char *const shadow_mode_names[] = {"none", "blob", "map", "both"};
 
-static bool key_is(const TtJsoncMember *member, const char *key) {
-    return strlen(key) == member->key_len && memcmp(member->key, key, member->key_len) == 0;
-}
+#define KEY_IS(member, lit) \
+    ((member)->key_len == (sizeof(lit) - 1u) && memcmp((member)->key, (lit), sizeof(lit) - 1u) == 0)
 
-static bool text_equals(const char *a, const char *b, size_t b_len) {
-    return strlen(a) == b_len && memcmp(a, b, b_len) == 0;
-}
+#define TEXT_IS(text, len, lit) \
+    ((len) == (sizeof(lit) - 1u) && memcmp((text), (lit), sizeof(lit) - 1u) == 0)
 
 static void copy_name(char dst[TT_STYLE_NAME_CAPACITY], const char *src, size_t len) {
     memset(dst, 0, TT_STYLE_NAME_CAPACITY);
@@ -224,13 +222,9 @@ static bool read_color(StyleParser *p, const TtJsoncValue *value, const char *la
                         "'%s' palette color name must not be empty", label);
             return false;
         }
-        char key[TT_STYLE_NAME_CAPACITY];
-        if (len < sizeof key) {
-            memcpy(key, value->as.string.data, len);
-            key[len] = '\0';
-            if (tt_style_resolve_palette(style, key, out)) {
-                return true;
-            }
+        if (len < TT_STYLE_NAME_CAPACITY &&
+            tt_style_resolve_palette(style, value->as.string.data, out)) {
+            return true;
         }
         p->ok = false;
         tt_diag_add(p->diags, TT_SEVERITY_ERROR, p->file, value->line, value->col,
@@ -345,24 +339,11 @@ static void parse_palette(StyleParser *p, const TtJsoncValue *value, TtStyle *st
         if (!read_color(p, &member->value, member->key, style, false, false, rgb)) {
             continue;
         }
-        bool duplicate = false;
-        for (size_t j = 0; j < style->palette_count; ++j) {
-            if (text_equals(style->palette[j].name, member->key, member->key_len)) {
-                p->ok = false;
-                tt_diag_add(p->diags, TT_SEVERITY_ERROR, p->file, member->key_line,
-                            member->key_col, "duplicate palette color '%.*s'",
-                            (int)member->key_len, member->key);
-                duplicate = true;
-                break;
-            }
-        }
-        if (!duplicate) {
-            TtPaletteEntry *entry = &style->palette[style->palette_count++];
-            copy_name(entry->name, member->key, member->key_len);
-            entry->color[0] = rgb[0];
-            entry->color[1] = rgb[1];
-            entry->color[2] = rgb[2];
-        }
+        TtPaletteEntry *entry = &style->palette[style->palette_count++];
+        copy_name(entry->name, member->key, member->key_len);
+        entry->color[0] = rgb[0];
+        entry->color[1] = rgb[1];
+        entry->color[2] = rgb[2];
     }
 }
 
@@ -376,7 +357,7 @@ static void parse_light(StyleParser *p, const TtJsoncValue *value, TtStyle *styl
     for (size_t i = 0; i < value->as.object.count; ++i) {
         const TtJsoncMember *member = &value->as.object.members[i];
         const TtJsoncValue *v = &member->value;
-        if (key_is(member, "direction")) {
+        if (KEY_IS(member, "direction")) {
             if (v->kind != TT_JSONC_ARRAY || v->as.array.count != 3u) {
                 p->ok = false;
                 tt_diag_add(p->diags, TT_SEVERITY_ERROR, p->file, v->line, v->col,
@@ -406,11 +387,11 @@ static void parse_light(StyleParser *p, const TtJsoncValue *value, TtStyle *styl
                     style->light.direction[2] = dir[2] / len;
                 }
             }
-        } else if (key_is(member, "color")) {
+        } else if (KEY_IS(member, "color")) {
             (void)read_color(p, v, "light.color", style, true, false, style->light.color);
-        } else if (key_is(member, "ambient")) {
+        } else if (KEY_IS(member, "ambient")) {
             (void)read_color(p, v, "light.ambient", style, true, false, style->light.ambient);
-        } else if (key_is(member, "shadow_tint")) {
+        } else if (KEY_IS(member, "shadow_tint")) {
             (void)read_color(p, v, "light.shadow_tint", style, true, false,
                              style->light.shadow_tint);
         } else {
@@ -431,7 +412,7 @@ static void parse_ramp(StyleParser *p, const TtJsoncValue *value, TtStyle *style
     for (size_t i = 0; i < value->as.object.count; ++i) {
         const TtJsoncMember *member = &value->as.object.members[i];
         const TtJsoncValue *v = &member->value;
-        if (key_is(member, "stops")) {
+        if (KEY_IS(member, "stops")) {
             if (v->kind != TT_JSONC_ARRAY) {
                 p->ok = false;
                 tt_diag_add(p->diags, TT_SEVERITY_ERROR, p->file, v->line, v->col,
@@ -465,7 +446,7 @@ static void parse_ramp(StyleParser *p, const TtJsoncValue *value, TtStyle *style
                     style->ramp.stops[s][2] = parsed[s][2];
                 }
             }
-        } else if (key_is(member, "filter")) {
+        } else if (KEY_IS(member, "filter")) {
             if (v->kind != TT_JSONC_STRING) {
                 p->ok = false;
                 tt_diag_add(p->diags, TT_SEVERITY_ERROR, p->file, v->line, v->col,
@@ -473,9 +454,9 @@ static void parse_ramp(StyleParser *p, const TtJsoncValue *value, TtStyle *style
                             tt_jsonc_kind_name(v->kind));
                 continue;
             }
-            if (text_equals("nearest", v->as.string.data, v->as.string.len)) {
+            if (TEXT_IS(v->as.string.data, v->as.string.len, "nearest")) {
                 style->ramp.filter = TT_RAMP_NEAREST;
-            } else if (text_equals("linear", v->as.string.data, v->as.string.len)) {
+            } else if (TEXT_IS(v->as.string.data, v->as.string.len, "linear")) {
                 style->ramp.filter = TT_RAMP_LINEAR;
             } else {
                 p->ok = false;
@@ -507,11 +488,11 @@ static void parse_rim(StyleParser *p, const TtJsoncValue *value, TtStyle *style)
     for (size_t i = 0; i < value->as.object.count; ++i) {
         const TtJsoncMember *member = &value->as.object.members[i];
         const TtJsoncValue *v = &member->value;
-        if (key_is(member, "color")) {
+        if (KEY_IS(member, "color")) {
             (void)read_color(p, v, "rim.color", style, true, false, style->rim.color);
-        } else if (key_is(member, "power")) {
+        } else if (KEY_IS(member, "power")) {
             (void)read_float_range(p, v, "rim.power", 0.1, 64.0, &style->rim.power);
-        } else if (key_is(member, "strength")) {
+        } else if (KEY_IS(member, "strength")) {
             (void)read_float_range(p, v, "rim.strength", 0.0, 4.0, &style->rim.strength);
         } else {
             unknown_key(p, member, "rim", rim_keys, sizeof rim_keys / sizeof rim_keys[0]);
@@ -530,7 +511,7 @@ static void parse_outline(StyleParser *p, const TtJsoncValue *value, TtStyle *st
     for (size_t i = 0; i < value->as.object.count; ++i) {
         const TtJsoncMember *member = &value->as.object.members[i];
         const TtJsoncValue *v = &member->value;
-        if (key_is(member, "enabled")) {
+        if (KEY_IS(member, "enabled")) {
             if (v->kind != TT_JSONC_BOOL) {
                 p->ok = false;
                 tt_diag_add(p->diags, TT_SEVERITY_ERROR, p->file, v->line, v->col,
@@ -539,9 +520,9 @@ static void parse_outline(StyleParser *p, const TtJsoncValue *value, TtStyle *st
             } else {
                 style->outline.enabled = v->as.boolean;
             }
-        } else if (key_is(member, "width")) {
+        } else if (KEY_IS(member, "width")) {
             (void)read_float_range(p, v, "outline.width", 0.0, 1.0, &style->outline.width);
-        } else if (key_is(member, "color")) {
+        } else if (KEY_IS(member, "color")) {
             (void)read_color(p, v, "outline.color", style, true, false, style->outline.color);
         } else {
             unknown_key(p, member, "outline", outline_keys,
@@ -560,7 +541,7 @@ static void parse_shadow(StyleParser *p, const TtJsoncValue *value, TtStyle *sty
     for (size_t i = 0; i < value->as.object.count; ++i) {
         const TtJsoncMember *member = &value->as.object.members[i];
         const TtJsoncValue *v = &member->value;
-        if (key_is(member, "mode")) {
+        if (KEY_IS(member, "mode")) {
             if (v->kind != TT_JSONC_STRING) {
                 p->ok = false;
                 tt_diag_add(p->diags, TT_SEVERITY_ERROR, p->file, v->line, v->col,
@@ -570,13 +551,13 @@ static void parse_shadow(StyleParser *p, const TtJsoncValue *value, TtStyle *sty
                              "valid values for 'shadow.mode': \"none\", \"blob\", \"map\", \"both\"");
                 continue;
             }
-            if (text_equals("none", v->as.string.data, v->as.string.len)) {
+            if (TEXT_IS(v->as.string.data, v->as.string.len, "none")) {
                 style->shadow.mode = TT_SHADOW_NONE;
-            } else if (text_equals("blob", v->as.string.data, v->as.string.len)) {
+            } else if (TEXT_IS(v->as.string.data, v->as.string.len, "blob")) {
                 style->shadow.mode = TT_SHADOW_BLOB;
-            } else if (text_equals("map", v->as.string.data, v->as.string.len)) {
+            } else if (TEXT_IS(v->as.string.data, v->as.string.len, "map")) {
                 style->shadow.mode = TT_SHADOW_MAP;
-            } else if (text_equals("both", v->as.string.data, v->as.string.len)) {
+            } else if (TEXT_IS(v->as.string.data, v->as.string.len, "both")) {
                 style->shadow.mode = TT_SHADOW_BOTH;
             } else {
                 p->ok = false;
@@ -594,16 +575,16 @@ static void parse_shadow(StyleParser *p, const TtJsoncValue *value, TtStyle *sty
                                  "valid values for 'shadow.mode': \"none\", \"blob\", \"map\", \"both\"");
                 }
             }
-        } else if (key_is(member, "blob_strength")) {
+        } else if (KEY_IS(member, "blob_strength")) {
             (void)read_float_range(p, v, "shadow.blob_strength", 0.0, 1.0,
                                    &style->shadow.blob_strength);
-        } else if (key_is(member, "blob_softness")) {
+        } else if (KEY_IS(member, "blob_softness")) {
             (void)read_float_range(p, v, "shadow.blob_softness", 0.0, 1.0,
                                    &style->shadow.blob_softness);
-        } else if (key_is(member, "blob_radius_scale")) {
+        } else if (KEY_IS(member, "blob_radius_scale")) {
             (void)read_float_range(p, v, "shadow.blob_radius_scale", 0.1, 4.0,
                                    &style->shadow.blob_radius_scale);
-        } else if (key_is(member, "map_resolution")) {
+        } else if (KEY_IS(member, "map_resolution")) {
             if (v->kind != TT_JSONC_NUMBER || !v->as.number.is_integer ||
                 v->as.number.integer < 64 || v->as.number.integer > 4096) {
                 p->ok = false;
@@ -613,9 +594,9 @@ static void parse_shadow(StyleParser *p, const TtJsoncValue *value, TtStyle *sty
             } else {
                 style->shadow.map_resolution = (uint32_t)v->as.number.integer;
             }
-        } else if (key_is(member, "map_bias")) {
+        } else if (KEY_IS(member, "map_bias")) {
             (void)read_float_range(p, v, "shadow.map_bias", 0.0, 0.1, &style->shadow.map_bias);
-        } else if (key_is(member, "map_strength")) {
+        } else if (KEY_IS(member, "map_strength")) {
             (void)read_float_range(p, v, "shadow.map_strength", 0.0, 1.0,
                                    &style->shadow.map_strength);
         } else {
@@ -669,28 +650,60 @@ bool tt_style_load_buffer(const char *file, const char *src, size_t len, TtStyle
 
     for (size_t i = 0; i < root->as.object.count; ++i) {
         const TtJsoncMember *member = &root->as.object.members[i];
-        if (key_is(member, "version")) {
-            version = &member->value;
-        } else if (key_is(member, "name")) {
-            name = &member->value;
-        } else if (key_is(member, "background")) {
-            background = &member->value;
-        } else if (key_is(member, "palette")) {
-            palette = &member->value;
-        } else if (key_is(member, "light")) {
-            light = &member->value;
-        } else if (key_is(member, "ramp")) {
-            ramp = &member->value;
-        } else if (key_is(member, "rim")) {
-            rim = &member->value;
-        } else if (key_is(member, "outline")) {
-            outline = &member->value;
-        } else if (key_is(member, "shadow")) {
-            shadow = &member->value;
-        } else {
-            unknown_key(&parser, member, "top-level", top_level_keys,
-                        sizeof top_level_keys / sizeof top_level_keys[0]);
+        switch (member->key_len) {
+        case 3u:
+            if (KEY_IS(member, "rim")) {
+                rim = &member->value;
+                continue;
+            }
+            break;
+        case 4u:
+            if (KEY_IS(member, "name")) {
+                name = &member->value;
+                continue;
+            }
+            if (KEY_IS(member, "ramp")) {
+                ramp = &member->value;
+                continue;
+            }
+            break;
+        case 5u:
+            if (KEY_IS(member, "light")) {
+                light = &member->value;
+                continue;
+            }
+            break;
+        case 6u:
+            if (KEY_IS(member, "shadow")) {
+                shadow = &member->value;
+                continue;
+            }
+            break;
+        case 7u:
+            if (KEY_IS(member, "version")) {
+                version = &member->value;
+                continue;
+            }
+            if (KEY_IS(member, "palette")) {
+                palette = &member->value;
+                continue;
+            }
+            if (KEY_IS(member, "outline")) {
+                outline = &member->value;
+                continue;
+            }
+            break;
+        case 10u:
+            if (KEY_IS(member, "background")) {
+                background = &member->value;
+                continue;
+            }
+            break;
+        default:
+            break;
         }
+        unknown_key(&parser, member, "top-level", top_level_keys,
+                    sizeof top_level_keys / sizeof top_level_keys[0]);
     }
 
     parse_version(&parser, root, version);
@@ -728,17 +741,20 @@ bool tt_style_load_buffer(const char *file, const char *src, size_t len, TtStyle
 }
 
 bool tt_style_load_file(const char *path, TtStyle *out, TtDiagnostics *diags) {
-    if (out != NULL) {
-        tt_style_default(out);
-    }
     char *data = NULL;
     size_t len = 0u;
     char reason[256];
     if (!tt_fs_read_file(path, &data, &len, reason, sizeof reason)) {
+        if (out != NULL) {
+            tt_style_default(out);
+        }
         tt_diag_add(diags, TT_SEVERITY_ERROR, path, 0u, 0u, "cannot read file: %s", reason);
         return false;
     }
     bool ok = tt_style_load_buffer(path, data, len, out, diags);
+    if (!ok && out != NULL) {
+        tt_style_default(out);
+    }
     free(data);
     return ok;
 }

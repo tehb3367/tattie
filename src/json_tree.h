@@ -8,21 +8,24 @@
 #include "jsonc.h"
 #include "strbuf.h"
 
+typedef struct TtJsonTreeSlab TtJsonTreeSlab;
 typedef struct TtJsonNode TtJsonNode;
 
 struct TtJsonNode {
     TtJsoncKind kind;
+    bool boolean;
+    bool is_integer;
+    uint8_t alloc_flags;
     char *key;
     size_t key_len;
-    bool boolean;
     double number;
     int64_t integer;
-    bool is_integer;
     char *text;
     size_t text_len;
     TtJsonNode **items;
     size_t count;
     size_t capacity;
+    TtJsonTreeSlab *slab;
 };
 
 TtJsonNode *tt_json_node_from_jsonc(const TtJsoncValue *value);

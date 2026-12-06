@@ -7,16 +7,21 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define TT_JSONC_BLOCK_SIZE ((size_t)65536)
-#define TT_JSONC_ALIGN ((size_t)16)
+#define TT_JSONC_MIN_BLOCK ((size_t)1024)
+#define TT_JSONC_MAX_INIT_BLOCK ((size_t)1048576)
+#define TT_JSONC_GROW_BLOCK ((size_t)65536)
+#define TT_JSONC_ALIGN ((size_t)8)
 #define TT_JSONC_SNIPPET_MAX 40
+#define TT_JSONC_INLINE_VALUES 64
+#define TT_JSONC_INLINE_MEMBERS 32
+#define TT_JSONC_INLINE_SCRATCH 256
+#define TT_JSONC_SMALL_OBJ_LIMIT 24
+#define TT_JSONC_MAX_EXACT_MANTISSA UINT64_C(9007199254740991)
 
 typedef struct TtJsoncBlock TtJsoncBlock;
 
 struct TtJsoncBlock {
   TtJsoncBlock *next;
-  unsigned char *data;
-  size_t used;
   size_t cap;
 };
 
@@ -42,6 +47,9 @@ typedef struct TtJsoncParser {
   bool failed;
   TtJsoncError *err;
   TtJsoncDoc *doc;
+  unsigned char *arena_ptr;
+  unsigned char *arena_end;
+  size_t next_block_cap;
   TtJsoncValue *values;
   size_t value_count;
   size_t value_cap;
@@ -55,46 +63,70 @@ typedef struct TtJsoncParser {
   size_t key_count;
   size_t key_cap;
   uint32_t next_obj;
+  bool locale_checked;
   const char *decimal_point;
   size_t decimal_point_len;
+  TtJsoncValue values_inline[TT_JSONC_INLINE_VALUES];
+  TtJsoncMember members_inline[TT_JSONC_INLINE_MEMBERS];
+  char scratch_inline[TT_JSONC_INLINE_SCRATCH];
 } TtJsoncParser;
+
+static const double pow10_exact[23] = {
+    1e0,  1e1,  1e2,  1e3,  1e4,  1e5,  1e6,  1e7,  1e8,  1e9,  1e10, 1e11,
+    1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18, 1e19, 1e20, 1e21, 1e22,
+};
 
 static bool parse_value(TtJsoncParser *p, TtJsoncValue *out);
 
-static void *arena_alloc(TtJsoncDoc *doc, size_t size) {
-  TtJsoncBlock *b = doc->blocks;
-  if (b) {
-    uintptr_t base = (uintptr_t)b->data;
-    uintptr_t at = (base + b->used + (TT_JSONC_ALIGN - 1)) & ~(uintptr_t)(TT_JSONC_ALIGN - 1);
-    size_t off = (size_t)(at - base);
-    if (off <= b->cap && size <= b->cap - off) {
-      b->used = off + size;
-      return b->data + off;
-    }
-  }
+static void *arena_alloc_slow(TtJsoncParser *p, size_t size, size_t align) {
   if (size > SIZE_MAX - sizeof(TtJsoncBlock) - 2 * TT_JSONC_ALIGN) {
     return NULL;
   }
   size_t cap = size + TT_JSONC_ALIGN;
-  if (cap < TT_JSONC_BLOCK_SIZE) {
-    cap = TT_JSONC_BLOCK_SIZE;
+  if (cap < p->next_block_cap) {
+    cap = p->next_block_cap;
   }
-  b = malloc(sizeof(TtJsoncBlock) + cap);
+  if (p->next_block_cap < TT_JSONC_MAX_INIT_BLOCK) {
+    size_t doubled = p->next_block_cap * 2;
+    p->next_block_cap = doubled > TT_JSONC_MAX_INIT_BLOCK ? TT_JSONC_MAX_INIT_BLOCK : doubled;
+  }
+  TtJsoncBlock *b = malloc(sizeof(TtJsoncBlock) + cap);
   if (!b) {
     return NULL;
   }
-  b->data = (unsigned char *)(b + 1);
   b->cap = cap;
-  b->next = doc->blocks;
-  doc->blocks = b;
-  uintptr_t base = (uintptr_t)b->data;
-  uintptr_t at = (base + (TT_JSONC_ALIGN - 1)) & ~(uintptr_t)(TT_JSONC_ALIGN - 1);
-  size_t off = (size_t)(at - base);
-  b->used = off + size;
-  return b->data + off;
+  b->next = p->doc->blocks;
+  p->doc->blocks = b;
+  unsigned char *base = (unsigned char *)(b + 1);
+  uintptr_t addr = ((uintptr_t)base + (align - 1)) & ~(uintptr_t)(align - 1);
+  unsigned char *res = (unsigned char *)addr;
+  p->arena_ptr = res + size;
+  p->arena_end = base + cap;
+  return res;
 }
 
-static void *grow(void *buf, size_t *cap, size_t need, size_t elem) {
+static inline void *arena_alloc_aligned(TtJsoncParser *p, size_t size) {
+  uintptr_t cur = (uintptr_t)p->arena_ptr;
+  uintptr_t aligned = (cur + (TT_JSONC_ALIGN - 1)) & ~(uintptr_t)(TT_JSONC_ALIGN - 1);
+  unsigned char *res = (unsigned char *)aligned;
+  if (res <= p->arena_end && size <= (size_t)(p->arena_end - res)) {
+    p->arena_ptr = res + size;
+    return res;
+  }
+  return arena_alloc_slow(p, size, TT_JSONC_ALIGN);
+}
+
+static inline char *arena_alloc_str(TtJsoncParser *p, size_t size) {
+  if (size <= (size_t)(p->arena_end - p->arena_ptr)) {
+    char *res = (char *)p->arena_ptr;
+    p->arena_ptr += size;
+    return res;
+  }
+  return (char *)arena_alloc_slow(p, size, 1);
+}
+
+static void *grow_buf(void *buf, void *inline_buf, size_t *cap, size_t used, size_t need,
+                      size_t elem) {
   if (need <= *cap) {
     return buf;
   }
@@ -108,7 +140,15 @@ static void *grow(void *buf, size_t *cap, size_t need, size_t elem) {
   if (next > SIZE_MAX / elem) {
     return NULL;
   }
-  void *mem = realloc(buf, next * elem);
+  void *mem;
+  if (buf == inline_buf) {
+    mem = malloc(next * elem);
+    if (mem && used > 0) {
+      memcpy(mem, inline_buf, used * elem);
+    }
+  } else {
+    mem = realloc(buf, next * elem);
+  }
   if (mem) {
     *cap = next;
   }
@@ -166,70 +206,126 @@ static void snippet(char *dst, size_t dst_size, const char *src, size_t len) {
   dst[o] = '\0';
 }
 
-static int peek(const TtJsoncParser *p) {
+static inline int peek(const TtJsoncParser *p) {
   return p->pos < p->len ? p->src[p->pos] : -1;
 }
 
-static int peek_at(const TtJsoncParser *p, size_t ahead) {
+static inline int peek_at(const TtJsoncParser *p, size_t ahead) {
   return ahead < p->len - p->pos ? p->src[p->pos + ahead] : -1;
 }
 
-static void advance(TtJsoncParser *p) {
-  unsigned char c = p->src[p->pos++];
-  if (c == '\n') {
-    p->line++;
-    p->col = 1;
-  } else if ((c & 0xC0) != 0x80) {
-    p->col++;
-  }
+static inline bool is_digit(int c) {
+  return (unsigned)(c - '0') <= 9u;
 }
 
-static bool is_digit(int c) {
-  return c >= '0' && c <= '9';
+static inline bool is_ident(int c) {
+  return ((unsigned)(c - 'a') <= 25u) || ((unsigned)(c - 'A') <= 25u) ||
+         ((unsigned)(c - '0') <= 9u) || c == '_' || c == '$';
 }
 
-static bool is_ident(int c) {
-  return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || is_digit(c) || c == '_' || c == '$';
-}
-
-static bool skip_space(TtJsoncParser *p) {
+static bool skip_space_slow(TtJsoncParser *p) {
+  const unsigned char *s = p->src;
+  size_t pos = p->pos;
+  size_t len = p->len;
+  uint32_t line = p->line;
+  uint32_t col = p->col;
   for (;;) {
-    int c = peek(p);
-    if (c == ' ' || c == '\t' || c == '\n' || c == '\r') {
-      advance(p);
-    } else if (c == '/' && peek_at(p, 1) == '/') {
-      while (p->pos < p->len && p->src[p->pos] != '\n') {
-        advance(p);
+    while (pos < len) {
+      unsigned char c = s[pos];
+      if (c == ' ' || c == '\t' || c == '\r') {
+        pos++;
+        col++;
+      } else if (c == '\n') {
+        pos++;
+        line++;
+        col = 1;
+      } else {
+        break;
       }
-    } else if (c == '/' && peek_at(p, 1) == '*') {
-      uint32_t line = p->line;
-      uint32_t col = p->col;
-      advance(p);
-      advance(p);
-      for (;;) {
-        if (p->pos >= p->len) {
-          return fail_at(p, line, col, "unterminated block comment");
-        }
-        if (p->src[p->pos] == '*' && peek_at(p, 1) == '/') {
-          advance(p);
-          advance(p);
-          break;
-        }
-        advance(p);
-      }
-    } else if (c == '/') {
-      return fail_at(p, p->line, p->col, "unexpected '/' (comments start with '//' or '/*')");
-    } else {
+    }
+    if (pos >= len || s[pos] != '/') {
+      p->pos = pos;
+      p->line = line;
+      p->col = col;
       return true;
     }
+    if (pos + 1 < len && s[pos + 1] == '/') {
+      pos += 2;
+      const unsigned char *nl = memchr(s + pos, '\n', len - pos);
+      if (nl) {
+        pos = (size_t)(nl - s) + 1;
+        line++;
+        col = 1;
+      } else {
+        col += 2;
+        while (pos < len) {
+          if ((s[pos] & 0xC0) != 0x80) {
+            col++;
+          }
+          pos++;
+        }
+      }
+      continue;
+    }
+    if (pos + 1 < len && s[pos + 1] == '*') {
+      uint32_t start_line = line;
+      uint32_t start_col = col;
+      pos += 2;
+      col += 2;
+      for (;;) {
+        if (pos >= len) {
+          p->pos = pos;
+          p->line = line;
+          p->col = col;
+          return fail_at(p, start_line, start_col, "unterminated block comment");
+        }
+        unsigned char c = s[pos];
+        if (c == '*' && pos + 1 < len && s[pos + 1] == '/') {
+          pos += 2;
+          col += 2;
+          break;
+        }
+        pos++;
+        if (c == '\n') {
+          line++;
+          col = 1;
+        } else if ((c & 0xC0) != 0x80) {
+          col++;
+        }
+      }
+      continue;
+    }
+    p->pos = pos;
+    p->line = line;
+    p->col = col;
+    return fail_at(p, line, col, "unexpected '/' (comments start with '//' or '/*')");
   }
+}
+
+static inline bool skip_space(TtJsoncParser *p) {
+  if (p->pos < p->len) {
+    unsigned char c = p->src[p->pos];
+    if (c > ' ' && c != '/') {
+      return true;
+    }
+    if (c == ' ' && p->pos + 1 < p->len) {
+      unsigned char c2 = p->src[p->pos + 1];
+      if (c2 > ' ' && c2 != '/') {
+        p->pos++;
+        p->col++;
+        return true;
+      }
+    }
+  }
+  return skip_space_slow(p);
 }
 
 static bool scratch_push(TtJsoncParser *p, const char *bytes, size_t n) {
   if (n > SIZE_MAX - p->scratch_len - 1) {
     return fail_oom(p);
   }
-  char *buf = grow(p->scratch, &p->scratch_cap, p->scratch_len + n + 1, 1);
+  char *buf = grow_buf(p->scratch, p->scratch_inline, &p->scratch_cap, p->scratch_len,
+                       p->scratch_len + n + 1, 1);
   if (!buf) {
     return fail_oom(p);
   }
@@ -241,13 +337,13 @@ static bool scratch_push(TtJsoncParser *p, const char *bytes, size_t n) {
 }
 
 static int hex_value(int c) {
-  if (c >= '0' && c <= '9') {
+  if ((unsigned)(c - '0') <= 9u) {
     return c - '0';
   }
-  if (c >= 'a' && c <= 'f') {
+  if ((unsigned)(c - 'a') <= 5u) {
     return c - 'a' + 10;
   }
-  if (c >= 'A' && c <= 'F') {
+  if ((unsigned)(c - 'A') <= 5u) {
     return c - 'A' + 10;
   }
   return -1;
@@ -335,15 +431,53 @@ static size_t utf8_sequence_len(const TtJsoncParser *p) {
 static bool parse_string(TtJsoncParser *p, const char **out, size_t *out_len) {
   uint32_t line = p->line;
   uint32_t col = p->col;
+  const unsigned char *s = p->src;
+  size_t len = p->len;
+  size_t start = p->pos + 1;
+  size_t pos = start;
+  while (pos < len) {
+    unsigned char c = s[pos];
+    if (c >= 0x20 && c < 0x80 && c != '"' && c != '\\') {
+      pos++;
+      continue;
+    }
+    if (c == '"') {
+      size_t slen = pos - start;
+      p->pos = pos + 1;
+      p->col = col + (uint32_t)slen + 2u;
+      char *mem = arena_alloc_str(p, slen + 1);
+      if (!mem) {
+        return fail_oom(p);
+      }
+      if (slen) {
+        memcpy(mem, s + start, slen);
+      }
+      mem[slen] = '\0';
+      *out = mem;
+      *out_len = slen;
+      return true;
+    }
+    break;
+  }
+
   p->scratch_len = 0;
-  advance(p);
+  size_t prefix = pos - start;
+  if (prefix > 0) {
+    if (!scratch_push(p, (const char *)s + start, prefix)) {
+      return false;
+    }
+  }
+  p->pos = pos;
+  p->col = col + (uint32_t)prefix + 1u;
+
   for (;;) {
     if (p->pos >= p->len) {
       return fail_at(p, line, col, "unterminated string");
     }
     unsigned char c = p->src[p->pos];
     if (c == '"') {
-      advance(p);
+      p->pos++;
+      p->col++;
       break;
     }
     if (c < 0x20) {
@@ -371,8 +505,8 @@ static bool parse_string(TtJsoncParser *p, const char **out, size_t *out_len) {
       default: return fail_at(p, esc_line, esc_col, "invalid escape sequence in string");
       }
       if (e != 'u') {
-        advance(p);
-        advance(p);
+        p->pos += 2;
+        p->col += 2;
         if (!scratch_push(p, &ch, 1)) {
           return false;
         }
@@ -388,16 +522,15 @@ static bool parse_string(TtJsoncParser *p, const char **out, size_t *out_len) {
       }
       if (cp >= 0xD800 && cp <= 0xDBFF) {
         uint32_t lo;
-        if (peek_at(p, 6) != '\\' || peek_at(p, 7) != 'u' || !read_hex4(p, p->pos + 8, &lo) || lo < 0xDC00 ||
-            lo > 0xDFFF) {
+        if (peek_at(p, 6) != '\\' || peek_at(p, 7) != 'u' || !read_hex4(p, p->pos + 8, &lo) ||
+            lo < 0xDC00 || lo > 0xDFFF) {
           return fail_at(p, esc_line, esc_col, "unpaired surrogate in \\u escape");
         }
         cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
         consumed = 12;
       }
-      for (size_t i = 0; i < consumed; i++) {
-        advance(p);
-      }
+      p->pos += consumed;
+      p->col += (uint32_t)consumed;
       char buf[4];
       size_t n = encode_utf8(cp, buf);
       if (!scratch_push(p, buf, n)) {
@@ -413,9 +546,8 @@ static bool parse_string(TtJsoncParser *p, const char **out, size_t *out_len) {
       if (!scratch_push(p, (const char *)p->src + p->pos, n)) {
         return false;
       }
-      for (size_t i = 0; i < n; i++) {
-        advance(p);
-      }
+      p->pos += n;
+      p->col++;
       continue;
     }
     size_t run = 1;
@@ -432,7 +564,7 @@ static bool parse_string(TtJsoncParser *p, const char **out, size_t *out_len) {
     p->pos += run;
     p->col += (uint32_t)run;
   }
-  char *mem = arena_alloc(p->doc, p->scratch_len + 1);
+  char *mem = arena_alloc_str(p, p->scratch_len + 1);
   if (!mem) {
     return fail_oom(p);
   }
@@ -445,93 +577,209 @@ static bool parse_string(TtJsoncParser *p, const char **out, size_t *out_len) {
   return true;
 }
 
-static bool parse_number(TtJsoncParser *p, TtJsoncValue *out) {
-  size_t start = p->pos;
-  uint32_t line = p->line;
-  uint32_t col = p->col;
-  bool neg = false;
-  bool integral = true;
-  if (peek(p) == '-') {
-    neg = true;
-    advance(p);
+static void ensure_locale(TtJsoncParser *p) {
+  if (p->locale_checked) {
+    return;
   }
-  int c = peek(p);
-  if (c == '0') {
-    advance(p);
-    if (is_digit(peek(p))) {
-      return fail_at(p, line, col, "leading zeros are not allowed in numbers");
-    }
-  } else if (is_digit(c)) {
-    while (is_digit(peek(p))) {
-      advance(p);
+  p->locale_checked = true;
+  p->decimal_point = ".";
+  p->decimal_point_len = 1;
+  const struct lconv *lc = localeconv();
+  if (lc && lc->decimal_point && lc->decimal_point[0]) {
+    p->decimal_point = lc->decimal_point;
+    p->decimal_point_len = strlen(lc->decimal_point);
+  }
+}
+
+static bool parse_number_strtod(TtJsoncParser *p, size_t start, size_t end, uint32_t line,
+                                uint32_t col, bool has_dot, double *out_val) {
+  size_t num_len = end - start;
+  const char *num_str;
+  size_t str_len;
+  char stack_buf[128];
+  if (has_dot) {
+    ensure_locale(p);
+  }
+  if (!has_dot || (p->decimal_point_len == 1 && p->decimal_point[0] == '.')) {
+    if (num_len < sizeof(stack_buf)) {
+      memcpy(stack_buf, p->src + start, num_len);
+      stack_buf[num_len] = '\0';
+      num_str = stack_buf;
+      str_len = num_len;
+    } else {
+      p->scratch_len = 0;
+      if (!scratch_push(p, (const char *)p->src + start, num_len)) {
+        return false;
+      }
+      num_str = p->scratch;
+      str_len = p->scratch_len;
     }
   } else {
-    return fail_at(p, line, col, "expected digit after '-'");
-  }
-  if (peek(p) == '.') {
-    integral = false;
-    advance(p);
-    if (!is_digit(peek(p))) {
-      return fail_at(p, p->line, p->col, "expected digit after decimal point");
+    p->scratch_len = 0;
+    for (size_t i = start; i < end; i++) {
+      bool ok = p->src[i] == '.' ? scratch_push(p, p->decimal_point, p->decimal_point_len)
+                                 : scratch_push(p, (const char *)p->src + i, 1);
+      if (!ok) {
+        return false;
+      }
     }
-    while (is_digit(peek(p))) {
-      advance(p);
-    }
-  }
-  if (peek(p) == 'e' || peek(p) == 'E') {
-    integral = false;
-    advance(p);
-    if (peek(p) == '+' || peek(p) == '-') {
-      advance(p);
-    }
-    if (!is_digit(peek(p))) {
-      return fail_at(p, p->line, p->col, "expected digit in exponent");
-    }
-    while (is_digit(peek(p))) {
-      advance(p);
-    }
-  }
-  size_t end = p->pos;
-  p->scratch_len = 0;
-  for (size_t i = start; i < end; i++) {
-    bool ok = p->src[i] == '.' ? scratch_push(p, p->decimal_point, p->decimal_point_len)
-                               : scratch_push(p, (const char *)p->src + i, 1);
-    if (!ok) {
-      return false;
-    }
+    num_str = p->scratch;
+    str_len = p->scratch_len;
   }
   char *endp = NULL;
-  double d = strtod(p->scratch, &endp);
-  if (endp != p->scratch + p->scratch_len) {
+  double d = strtod(num_str, &endp);
+  if (endp != num_str + str_len) {
     return fail_at(p, line, col, "invalid number");
   }
   if (d > DBL_MAX || d < -DBL_MAX) {
     return fail_at(p, line, col, "number out of range");
   }
+  *out_val = d;
+  return true;
+}
+
+static bool parse_number(TtJsoncParser *p, TtJsoncValue *out) {
+  const unsigned char *s = p->src;
+  size_t len = p->len;
+  size_t start = p->pos;
+  size_t pos = start;
+  uint32_t line = p->line;
+  uint32_t col = p->col;
+  bool neg = false;
+  bool has_dot = false;
+  bool has_exp = false;
+  uint64_t mantissa = 0;
+  bool mantissa_overflow = false;
+  int64_t exp10 = 0;
+
+  if (pos < len && s[pos] == '-') {
+    neg = true;
+    pos++;
+  }
+  if (pos >= len) {
+    p->pos = pos;
+    p->col = col + (uint32_t)(pos - start);
+    return fail_at(p, line, col, "expected digit after '-'");
+  }
+  unsigned char c = s[pos];
+  if (c == '0') {
+    pos++;
+    if (pos < len && is_digit(s[pos])) {
+      p->pos = pos;
+      p->col = col + (uint32_t)(pos - start);
+      return fail_at(p, line, col, "leading zeros are not allowed in numbers");
+    }
+  } else if (is_digit(c)) {
+    while (pos < len && is_digit(s[pos])) {
+      uint64_t d = (uint64_t)(s[pos] - '0');
+      if (mantissa < UINT64_C(900719925474099)) {
+        mantissa = mantissa * 10u + d;
+      } else {
+        mantissa_overflow = true;
+      }
+      pos++;
+    }
+  } else {
+    p->pos = pos;
+    p->col = col + (uint32_t)(pos - start);
+    return fail_at(p, line, col, "expected digit after '-'");
+  }
+
+  if (pos < len && s[pos] == '.') {
+    has_dot = true;
+    pos++;
+    if (pos >= len || !is_digit(s[pos])) {
+      p->pos = pos;
+      p->col = col + (uint32_t)(pos - start);
+      return fail_at(p, line, p->col, "expected digit after decimal point");
+    }
+    while (pos < len && is_digit(s[pos])) {
+      uint64_t d = (uint64_t)(s[pos] - '0');
+      if (!mantissa_overflow && mantissa < UINT64_C(900719925474099)) {
+        mantissa = mantissa * 10u + d;
+        exp10--;
+      } else {
+        mantissa_overflow = true;
+      }
+      pos++;
+    }
+  }
+
+  if (pos < len && (s[pos] == 'e' || s[pos] == 'E')) {
+    has_exp = true;
+    pos++;
+    bool exp_neg = false;
+    if (pos < len && (s[pos] == '+' || s[pos] == '-')) {
+      exp_neg = (s[pos] == '-');
+      pos++;
+    }
+    if (pos >= len || !is_digit(s[pos])) {
+      p->pos = pos;
+      p->col = col + (uint32_t)(pos - start);
+      return fail_at(p, line, p->col, "expected digit in exponent");
+    }
+    int64_t e_val = 0;
+    while (pos < len && is_digit(s[pos])) {
+      if (e_val < 1000000) {
+        e_val = e_val * 10 + (int64_t)(s[pos] - '0');
+      }
+      pos++;
+    }
+    exp10 += exp_neg ? -e_val : e_val;
+  }
+
+  size_t end = pos;
+  p->pos = end;
+  p->col = col + (uint32_t)(end - start);
+
+  double d;
+  if (!mantissa_overflow && mantissa == 0) {
+    d = neg ? -0.0 : 0.0;
+  } else if (!mantissa_overflow && exp10 >= -22 && exp10 <= 22) {
+    d = (double)mantissa;
+    if (exp10 > 0) {
+      d *= pow10_exact[exp10];
+    } else if (exp10 < 0) {
+      d /= pow10_exact[-exp10];
+    }
+    if (neg) {
+      d = -d;
+    }
+  } else {
+    if (!parse_number_strtod(p, start, end, line, col, has_dot, &d)) {
+      return false;
+    }
+  }
+
   out->kind = TT_JSONC_NUMBER;
   out->as.number.value = d;
   out->as.number.integer = 0;
   out->as.number.is_integer = false;
-  if (integral) {
-    uint64_t limit = neg ? (uint64_t)INT64_MAX + 1u : (uint64_t)INT64_MAX;
-    uint64_t mag = 0;
-    bool fits = true;
-    for (size_t i = start + (neg ? 1u : 0u); i < end; i++) {
-      uint64_t digit = (uint64_t)(p->src[i] - '0');
-      if (mag > (limit - digit) / 10u) {
-        fits = false;
-        break;
-      }
-      mag = mag * 10u + digit;
-    }
-    if (fits) {
+  if (!has_dot && !has_exp) {
+    if (!mantissa_overflow) {
       out->as.number.is_integer = true;
-      if (!neg) {
-        out->as.number.integer = (int64_t)mag;
-      } else if (mag == (uint64_t)INT64_MAX + 1u) {
-        out->as.number.integer = INT64_MIN;
-      } else {
-        out->as.number.integer = -(int64_t)mag;
+      out->as.number.integer = neg ? -(int64_t)mantissa : (int64_t)mantissa;
+    } else {
+      uint64_t limit = neg ? (uint64_t)INT64_MAX + 1u : (uint64_t)INT64_MAX;
+      uint64_t mag = 0;
+      bool fits = true;
+      for (size_t i = start + (neg ? 1u : 0u); i < end; i++) {
+        uint64_t digit = (uint64_t)(s[i] - '0');
+        if (mag > (limit - digit) / 10u) {
+          fits = false;
+          break;
+        }
+        mag = mag * 10u + digit;
+      }
+      if (fits) {
+        out->as.number.is_integer = true;
+        if (!neg) {
+          out->as.number.integer = (int64_t)mag;
+        } else if (mag == (uint64_t)INT64_MAX + 1u) {
+          out->as.number.integer = INT64_MIN;
+        } else {
+          out->as.number.integer = -(int64_t)mag;
+        }
       }
     }
   }
@@ -559,7 +807,8 @@ static bool key_insert_slot(TtJsoncKeySlot *slots, size_t cap, TtJsoncKeySlot sl
       *s = slot;
       return true;
     }
-    if (s->hash == slot.hash && s->obj == slot.obj && s->len == slot.len && memcmp(s->key, slot.key, slot.len) == 0) {
+    if (s->hash == slot.hash && s->obj == slot.obj && s->len == slot.len &&
+        memcmp(s->key, slot.key, slot.len) == 0) {
       return false;
     }
     i = (i + 1) & mask;
@@ -599,12 +848,13 @@ static bool key_insert(TtJsoncParser *p, const char *key, size_t len, uint32_t o
   return true;
 }
 
-static bool enter(TtJsoncParser *p) {
+static inline bool enter(TtJsoncParser *p) {
   if (p->depth >= TT_JSONC_MAX_DEPTH) {
     return fail_at(p, p->line, p->col, "nesting too deep (limit %d)", TT_JSONC_MAX_DEPTH);
   }
   p->depth++;
-  advance(p);
+  p->pos++;
+  p->col++;
   return skip_space(p);
 }
 
@@ -619,18 +869,22 @@ static bool parse_array(TtJsoncParser *p, TtJsoncValue *out) {
       if (!parse_value(p, &item)) {
         return false;
       }
-      TtJsoncValue *values = grow(p->values, &p->value_cap, p->value_count + 1, sizeof(TtJsoncValue));
-      if (!values) {
-        return fail_oom(p);
+      if (p->value_count == p->value_cap) {
+        TtJsoncValue *values = grow_buf(p->values, p->values_inline, &p->value_cap, p->value_count,
+                                        p->value_count + 1, sizeof(TtJsoncValue));
+        if (!values) {
+          return fail_oom(p);
+        }
+        p->values = values;
       }
-      p->values = values;
       p->values[p->value_count++] = item;
       if (!skip_space(p)) {
         return false;
       }
       int c = peek(p);
       if (c == ',') {
-        advance(p);
+        p->pos++;
+        p->col++;
         if (!skip_space(p)) {
           return false;
         }
@@ -644,7 +898,8 @@ static bool parse_array(TtJsoncParser *p, TtJsoncValue *out) {
       }
     }
   }
-  advance(p);
+  p->pos++;
+  p->col++;
   p->depth--;
   size_t count = p->value_count - base;
   out->kind = TT_JSONC_ARRAY;
@@ -654,7 +909,7 @@ static bool parse_array(TtJsoncParser *p, TtJsoncValue *out) {
     if (count > SIZE_MAX / sizeof(TtJsoncValue)) {
       return fail_oom(p);
     }
-    TtJsoncValue *items = arena_alloc(p->doc, count * sizeof(TtJsoncValue));
+    TtJsoncValue *items = arena_alloc_aligned(p, count * sizeof(TtJsoncValue));
     if (!items) {
       return fail_oom(p);
     }
@@ -667,7 +922,8 @@ static bool parse_array(TtJsoncParser *p, TtJsoncValue *out) {
 
 static bool parse_object(TtJsoncParser *p, TtJsoncValue *out) {
   size_t base = p->member_count;
-  uint32_t obj = p->next_obj++;
+  uint32_t obj = 0;
+  bool use_hash = false;
   if (!enter(p)) {
     return false;
   }
@@ -689,9 +945,35 @@ static bool parse_object(TtJsoncParser *p, TtJsoncValue *out) {
       if (!parse_string(p, &member.key, &member.key_len)) {
         return false;
       }
-      bool dup;
-      if (!key_insert(p, member.key, member.key_len, obj, &dup)) {
-        return false;
+      bool dup = false;
+      size_t cur_count = p->member_count - base;
+      if (!use_hash) {
+        if (cur_count < TT_JSONC_SMALL_OBJ_LIMIT) {
+          for (size_t i = base; i < p->member_count; i++) {
+            const TtJsoncMember *prev = &p->members[i];
+            if (prev->key_len == member.key_len &&
+                memcmp(prev->key, member.key, member.key_len) == 0) {
+              dup = true;
+              break;
+            }
+          }
+        } else {
+          use_hash = true;
+          obj = ++p->next_obj;
+          for (size_t i = base; i < p->member_count; i++) {
+            bool ignored = false;
+            if (!key_insert(p, p->members[i].key, p->members[i].key_len, obj, &ignored)) {
+              return false;
+            }
+          }
+          if (!key_insert(p, member.key, member.key_len, obj, &dup)) {
+            return false;
+          }
+        }
+      } else {
+        if (!key_insert(p, member.key, member.key_len, obj, &dup)) {
+          return false;
+        }
       }
       if (dup) {
         char name[TT_JSONC_SNIPPET_MAX + 4];
@@ -704,25 +986,31 @@ static bool parse_object(TtJsoncParser *p, TtJsoncValue *out) {
       if (peek(p) != ':') {
         return fail_at(p, p->line, p->col, "expected ':' after object key");
       }
-      advance(p);
+      p->pos++;
+      p->col++;
       if (!skip_space(p)) {
         return false;
       }
       if (!parse_value(p, &member.value)) {
         return false;
       }
-      TtJsoncMember *members = grow(p->members, &p->member_cap, p->member_count + 1, sizeof(TtJsoncMember));
-      if (!members) {
-        return fail_oom(p);
+      if (p->member_count == p->member_cap) {
+        TtJsoncMember *members = grow_buf(p->members, p->members_inline, &p->member_cap,
+                                          p->member_count, p->member_count + 1,
+                                          sizeof(TtJsoncMember));
+        if (!members) {
+          return fail_oom(p);
+        }
+        p->members = members;
       }
-      p->members = members;
       p->members[p->member_count++] = member;
       if (!skip_space(p)) {
         return false;
       }
       c = peek(p);
       if (c == ',') {
-        advance(p);
+        p->pos++;
+        p->col++;
         if (!skip_space(p)) {
           return false;
         }
@@ -736,7 +1024,8 @@ static bool parse_object(TtJsoncParser *p, TtJsoncValue *out) {
       }
     }
   }
-  advance(p);
+  p->pos++;
+  p->col++;
   p->depth--;
   size_t count = p->member_count - base;
   out->kind = TT_JSONC_OBJECT;
@@ -746,7 +1035,7 @@ static bool parse_object(TtJsoncParser *p, TtJsoncValue *out) {
     if (count > SIZE_MAX / sizeof(TtJsoncMember)) {
       return fail_oom(p);
     }
-    TtJsoncMember *members = arena_alloc(p->doc, count * sizeof(TtJsoncMember));
+    TtJsoncMember *members = arena_alloc_aligned(p, count * sizeof(TtJsoncMember));
     if (!members) {
       return fail_oom(p);
     }
@@ -758,64 +1047,85 @@ static bool parse_object(TtJsoncParser *p, TtJsoncValue *out) {
 }
 
 static bool parse_word(TtJsoncParser *p, TtJsoncValue *out) {
+  const unsigned char *s = p->src;
+  size_t len = p->len;
   size_t start = p->pos;
+  size_t rem = len - start;
   uint32_t line = p->line;
   uint32_t col = p->col;
-  while (is_ident(peek(p))) {
-    advance(p);
-  }
-  const char *word = (const char *)p->src + start;
-  size_t n = p->pos - start;
-  if (n == 4 && memcmp(word, "true", 4) == 0) {
+
+  if (rem >= 4 && s[start] == 't' && memcmp(s + start, "true", 4) == 0 &&
+      (rem == 4 || !is_ident(s[start + 4]))) {
+    p->pos = start + 4;
+    p->col = col + 4u;
     out->kind = TT_JSONC_BOOL;
     out->as.boolean = true;
     return true;
   }
-  if (n == 5 && memcmp(word, "false", 5) == 0) {
+  if (rem >= 5 && s[start] == 'f' && memcmp(s + start, "false", 5) == 0 &&
+      (rem == 5 || !is_ident(s[start + 5]))) {
+    p->pos = start + 5;
+    p->col = col + 5u;
     out->kind = TT_JSONC_BOOL;
     out->as.boolean = false;
     return true;
   }
-  if (n == 4 && memcmp(word, "null", 4) == 0) {
+  if (rem >= 4 && s[start] == 'n' && memcmp(s + start, "null", 4) == 0 &&
+      (rem == 4 || !is_ident(s[start + 4]))) {
+    p->pos = start + 4;
+    p->col = col + 4u;
     out->kind = TT_JSONC_NULL;
     return true;
   }
+
+  size_t pos = start;
+  while (pos < len && is_ident(s[pos])) {
+    pos++;
+  }
+  p->pos = pos;
+  p->col = col + (uint32_t)(pos - start);
   char name[TT_JSONC_SNIPPET_MAX + 4];
-  snippet(name, sizeof(name), word, n);
+  snippet(name, sizeof(name), (const char *)s + start, pos - start);
   return fail_at(p, line, col, "unexpected identifier '%s'", name);
 }
 
 static bool parse_value(TtJsoncParser *p, TtJsoncValue *out) {
-  memset(out, 0, sizeof(*out));
   out->line = p->line;
   out->col = p->col;
   int c = peek(p);
-  if (c == -1) {
-    return fail_at(p, p->line, p->col, "unexpected end of input, expected a value");
-  }
-  if (c == '{') {
+  switch (c) {
+  case '{':
     return parse_object(p, out);
-  }
-  if (c == '[') {
+  case '[':
     return parse_array(p, out);
-  }
-  if (c == '"') {
+  case '"':
     out->kind = TT_JSONC_STRING;
     return parse_string(p, &out->as.string.data, &out->as.string.len);
-  }
-  if (c == '-' || is_digit(c)) {
+  case '-':
+  case '0':
+  case '1':
+  case '2':
+  case '3':
+  case '4':
+  case '5':
+  case '6':
+  case '7':
+  case '8':
+  case '9':
     return parse_number(p, out);
-  }
-  if (c == '\'') {
+  case -1:
+    return fail_at(p, p->line, p->col, "unexpected end of input, expected a value");
+  case '\'':
     return fail_at(p, p->line, p->col, "single-quoted strings are not allowed");
+  default:
+    if (is_ident(c)) {
+      return parse_word(p, out);
+    }
+    if (c > 0x20 && c < 0x7F) {
+      return fail_at(p, p->line, p->col, "unexpected character '%c'", c);
+    }
+    return fail_at(p, p->line, p->col, "unexpected byte 0x%02X", (unsigned)c);
   }
-  if (is_ident(c)) {
-    return parse_word(p, out);
-  }
-  if (c > 0x20 && c < 0x7F) {
-    return fail_at(p, p->line, p->col, "unexpected character '%c'", c);
-  }
-  return fail_at(p, p->line, p->col, "unexpected byte 0x%02X", (unsigned)c);
 }
 
 void tt_jsonc_free(TtJsoncDoc *doc) {
@@ -838,39 +1148,83 @@ TtJsoncDoc *tt_jsonc_parse(const char *src, size_t len, TtJsoncError *err) {
     err->message[0] = '\0';
   }
   TtJsoncParser p;
-  memset(&p, 0, sizeof(p));
   p.src = (const unsigned char *)src;
   p.len = src ? len : 0;
+  p.pos = 0;
   p.line = 1;
   p.col = 1;
+  p.depth = 0;
+  p.failed = false;
   p.err = err;
+  p.doc = NULL;
+  p.arena_ptr = NULL;
+  p.arena_end = NULL;
+  p.next_block_cap = TT_JSONC_GROW_BLOCK;
+  p.values = p.values_inline;
+  p.value_count = 0;
+  p.value_cap = TT_JSONC_INLINE_VALUES;
+  p.members = p.members_inline;
+  p.member_count = 0;
+  p.member_cap = TT_JSONC_INLINE_MEMBERS;
+  p.scratch = p.scratch_inline;
+  p.scratch_len = 0;
+  p.scratch_cap = TT_JSONC_INLINE_SCRATCH;
+  p.keys = NULL;
+  p.key_count = 0;
+  p.key_cap = 0;
+  p.next_obj = 0;
+  p.locale_checked = false;
   p.decimal_point = ".";
   p.decimal_point_len = 1;
-  const struct lconv *lc = localeconv();
-  if (lc && lc->decimal_point && lc->decimal_point[0]) {
-    p.decimal_point = lc->decimal_point;
-    p.decimal_point_len = strlen(lc->decimal_point);
+
+  if (p.len >= 3 && p.src[0] == 0xEF && p.src[1] == 0xBB && p.src[2] == 0xBF) {
+    p.pos = 3;
   }
-  p.doc = calloc(1, sizeof(TtJsoncDoc));
+  if (!skip_space(&p)) {
+    return NULL;
+  }
+  if (p.pos >= p.len) {
+    fail_at(&p, p.line, p.col, "empty document");
+    return NULL;
+  }
+
+  size_t rem = p.len - p.pos;
+  size_t init_cap = TT_JSONC_MIN_BLOCK;
+  if (rem > (TT_JSONC_MAX_INIT_BLOCK / 6)) {
+    init_cap = TT_JSONC_MAX_INIT_BLOCK;
+  } else {
+    size_t est = rem * 6 + 512;
+    if (est > init_cap) {
+      init_cap = est;
+    }
+    if (init_cap > TT_JSONC_MAX_INIT_BLOCK) {
+      init_cap = TT_JSONC_MAX_INIT_BLOCK;
+    }
+  }
+  p.doc = malloc(sizeof(TtJsoncDoc) + init_cap);
   if (!p.doc) {
     fail_oom(&p);
     return NULL;
   }
-  if (p.len >= 3 && p.src[0] == 0xEF && p.src[1] == 0xBB && p.src[2] == 0xBF) {
-    p.pos = 3;
-  }
-  bool ok = skip_space(&p);
-  if (ok && p.pos >= p.len) {
-    ok = fail_at(&p, p.line, p.col, "empty document");
-  }
-  ok = ok && parse_value(&p, &p.doc->root);
+  p.doc->blocks = NULL;
+  memset(&p.doc->root, 0, sizeof(p.doc->root));
+  p.arena_ptr = (unsigned char *)(p.doc + 1);
+  p.arena_end = p.arena_ptr + init_cap;
+
+  bool ok = parse_value(&p, &p.doc->root);
   ok = ok && skip_space(&p);
   if (ok && p.pos < p.len) {
     ok = fail_at(&p, p.line, p.col, "unexpected content after top-level value");
   }
-  free(p.values);
-  free(p.members);
-  free(p.scratch);
+  if (p.values != p.values_inline) {
+    free(p.values);
+  }
+  if (p.members != p.members_inline) {
+    free(p.members);
+  }
+  if (p.scratch != p.scratch_inline) {
+    free(p.scratch);
+  }
   free(p.keys);
   if (!ok) {
     tt_jsonc_free(p.doc);
@@ -927,8 +1281,10 @@ const TtJsoncValue *tt_jsonc_get(const TtJsoncValue *obj, const char *key) {
     return NULL;
   }
   size_t n = strlen(key);
-  for (size_t i = 0; i < obj->as.object.count; i++) {
-    const TtJsoncMember *m = &obj->as.object.members[i];
+  const TtJsoncMember *members = obj->as.object.members;
+  size_t count = obj->as.object.count;
+  for (size_t i = 0; i < count; i++) {
+    const TtJsoncMember *m = &members[i];
     if (m->key_len == n && memcmp(m->key, key, n) == 0) {
       return &m->value;
     }

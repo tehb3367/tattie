@@ -13,17 +13,54 @@
 #define TT_RAD_TO_DEG (180.0 / TT_PI)
 #define TT_EULER_DISPLAY_STEP 0.001
 #define TT_QUAT_NOISE 1e-12
+#define TT_SCHEMA_TEMPLATE_MAX_SIZE 512u
+
+typedef struct SchemaCache {
+    bool initialized;
+    const TtComponentSchema *schemas;
+    size_t count;
+    size_t schema_name_lens[TT_SCHEMA_MAX_COMPONENTS];
+    size_t field_name_lens[TT_SCHEMA_MAX_COMPONENTS][TT_SCHEMA_MAX_FIELDS];
+    bool has_template[TT_SCHEMA_MAX_COMPONENTS];
+    unsigned char templates[TT_SCHEMA_MAX_COMPONENTS][TT_SCHEMA_TEMPLATE_MAX_SIZE];
+} SchemaCache;
+
+static SchemaCache g_schema_cache;
+
+static void init_defaults_slow(const TtComponentSchema *schema, void *data);
+
+static void ensure_schema_cache(void) {
+    if (g_schema_cache.initialized) {
+        return;
+    }
+    size_t count = 0;
+    const TtComponentSchema *schemas = tt_builtin_component_schemas(&count);
+    g_schema_cache.schemas = schemas;
+    g_schema_cache.count = count;
+    size_t limit = count < TT_SCHEMA_MAX_COMPONENTS ? count : TT_SCHEMA_MAX_COMPONENTS;
+    for (size_t i = 0; i < limit; ++i) {
+        g_schema_cache.schema_name_lens[i] = strlen(schemas[i].name);
+        size_t flimit = schemas[i].field_count < TT_SCHEMA_MAX_FIELDS ? schemas[i].field_count
+                                                                      : TT_SCHEMA_MAX_FIELDS;
+        for (size_t f = 0; f < flimit; ++f) {
+            g_schema_cache.field_name_lens[i][f] = strlen(schemas[i].fields[f].name);
+        }
+        if (schemas[i].size <= TT_SCHEMA_TEMPLATE_MAX_SIZE) {
+            init_defaults_slow(&schemas[i], g_schema_cache.templates[i]);
+            g_schema_cache.has_template[i] = true;
+        }
+    }
+    g_schema_cache.initialized = true;
+}
 
 size_t tt_schema_count(void) {
-    size_t count = 0;
-    (void)tt_builtin_component_schemas(&count);
-    return count;
+    ensure_schema_cache();
+    return g_schema_cache.count;
 }
 
 const TtComponentSchema *tt_schema_at(size_t index) {
-    size_t count = 0;
-    const TtComponentSchema *schemas = tt_builtin_component_schemas(&count);
-    return index < count ? &schemas[index] : NULL;
+    ensure_schema_cache();
+    return index < g_schema_cache.count ? &g_schema_cache.schemas[index] : NULL;
 }
 
 static bool name_equals(const char *name, const char *text, size_t len) {
@@ -31,11 +68,19 @@ static bool name_equals(const char *name, const char *text, size_t len) {
 }
 
 const TtComponentSchema *tt_schema_find(const char *name, size_t len) {
-    size_t count = tt_schema_count();
-    for (size_t i = 0; i < count; ++i) {
-        const TtComponentSchema *schema = tt_schema_at(i);
-        if (name_equals(schema->name, name, len)) {
-            return schema;
+    ensure_schema_cache();
+    const TtComponentSchema *schemas = g_schema_cache.schemas;
+    size_t count = g_schema_cache.count;
+    size_t limit = count < TT_SCHEMA_MAX_COMPONENTS ? count : TT_SCHEMA_MAX_COMPONENTS;
+    for (size_t i = 0; i < limit; ++i) {
+        if (g_schema_cache.schema_name_lens[i] == len &&
+            (len == 0u || (schemas[i].name[0] == name[0] && memcmp(schemas[i].name, name, len) == 0))) {
+            return &schemas[i];
+        }
+    }
+    for (size_t i = limit; i < count; ++i) {
+        if (name_equals(schemas[i].name, name, len)) {
+            return &schemas[i];
         }
     }
     return NULL;
@@ -43,6 +88,30 @@ const TtComponentSchema *tt_schema_find(const char *name, size_t len) {
 
 const TtFieldDesc *tt_schema_field_find(const TtComponentSchema *schema, const char *name,
                                         size_t len) {
+    ensure_schema_cache();
+    if (schema >= g_schema_cache.schemas &&
+        schema < g_schema_cache.schemas + g_schema_cache.count) {
+        size_t sidx = (size_t)(schema - g_schema_cache.schemas);
+        if (sidx < TT_SCHEMA_MAX_COMPONENTS) {
+            const TtFieldDesc *fields = schema->fields;
+            size_t fcount = schema->field_count;
+            size_t flimit = fcount < TT_SCHEMA_MAX_FIELDS ? fcount : TT_SCHEMA_MAX_FIELDS;
+            const size_t *lens = g_schema_cache.field_name_lens[sidx];
+            for (size_t i = 0; i < flimit; ++i) {
+                if (lens[i] == len &&
+                    (len == 0u || (fields[i].name[0] == name[0] &&
+                                   memcmp(fields[i].name, name, len) == 0))) {
+                    return &fields[i];
+                }
+            }
+            for (size_t i = flimit; i < fcount; ++i) {
+                if (name_equals(fields[i].name, name, len)) {
+                    return &fields[i];
+                }
+            }
+            return NULL;
+        }
+    }
     for (size_t i = 0; i < schema->field_count; ++i) {
         if (name_equals(schema->fields[i].name, name, len)) {
             return &schema->fields[i];
@@ -108,7 +177,7 @@ static const char *field_chars_const(const TtFieldDesc *field, const void *data)
     return (const char *)data + field->offset;
 }
 
-void tt_schema_init_defaults(const TtComponentSchema *schema, void *data) {
+static void init_defaults_slow(const TtComponentSchema *schema, void *data) {
     memset(data, 0, schema->size);
     for (size_t i = 0; i < schema->field_count; ++i) {
         const TtFieldDesc *field = &schema->fields[i];
@@ -124,6 +193,19 @@ void tt_schema_init_defaults(const TtComponentSchema *schema, void *data) {
             *field_bool(field, data) = field->default_bool;
         }
     }
+}
+
+void tt_schema_init_defaults(const TtComponentSchema *schema, void *data) {
+    ensure_schema_cache();
+    if (schema >= g_schema_cache.schemas &&
+        schema < g_schema_cache.schemas + g_schema_cache.count) {
+        size_t sidx = (size_t)(schema - g_schema_cache.schemas);
+        if (sidx < TT_SCHEMA_MAX_COMPONENTS && g_schema_cache.has_template[sidx]) {
+            memcpy(data, g_schema_cache.templates[sidx], schema->size);
+            return;
+        }
+    }
+    init_defaults_slow(schema, data);
 }
 
 TtComponentId tt_schema_ensure_registered(TtWorld *world, const TtComponentSchema *schema) {
@@ -447,11 +529,11 @@ bool tt_schema_decode_component(const TtComponentSchema *schema, const TtJsoncVa
     if (schema->shorthand && schema->field_count == 1u && value->kind != TT_JSONC_OBJECT) {
         return decode_labeled(&schema->fields[0], schema->name, value, data, file, diags);
     }
-    const char *names[TT_SCHEMA_MAX_FIELDS];
-    size_t name_count = tt_schema_field_names(schema, names, TT_SCHEMA_MAX_FIELDS);
-    char joined[512];
-    tt_join_names(joined, sizeof joined, names, name_count);
     if (value->kind != TT_JSONC_OBJECT) {
+        const char *names[TT_SCHEMA_MAX_FIELDS];
+        size_t name_count = tt_schema_field_names(schema, names, TT_SCHEMA_MAX_FIELDS);
+        char joined[512];
+        tt_join_names(joined, sizeof joined, names, name_count);
         tt_diag_add(diags, TT_SEVERITY_ERROR, file, value->line, value->col,
                     "expected component '%s' to be an object, got %s", schema->name,
                     tt_jsonc_kind_name(value->kind));
@@ -459,11 +541,15 @@ bool tt_schema_decode_component(const TtComponentSchema *schema, const TtJsoncVa
         return false;
     }
     bool ok = true;
-    for (size_t i = 0; i < value->as.object.count; ++i) {
-        const TtJsoncMember *member = &value->as.object.members[i];
+    const TtJsoncMember *members = value->as.object.members;
+    size_t member_count = value->as.object.count;
+    for (size_t i = 0; i < member_count; ++i) {
+        const TtJsoncMember *member = &members[i];
         const TtFieldDesc *field = tt_schema_field_find(schema, member->key, member->key_len);
         if (field == NULL) {
             ok = false;
+            const char *names[TT_SCHEMA_MAX_FIELDS];
+            size_t name_count = tt_schema_field_names(schema, names, TT_SCHEMA_MAX_FIELDS);
             tt_diag_add(diags, TT_SEVERITY_ERROR, file, member->key_line, member->key_col,
                         "unknown field '%.*s' in component '%s'", (int)member->key_len,
                         member->key, schema->name);
@@ -472,11 +558,13 @@ bool tt_schema_decode_component(const TtComponentSchema *schema, const TtJsoncVa
             if (suggestion != NULL) {
                 tt_diag_hint(diags, "did you mean '%s'?", suggestion);
             } else {
+                char joined[512];
+                tt_join_names(joined, sizeof joined, names, name_count);
                 tt_diag_hint(diags, "valid fields for '%s': %s", schema->name, joined);
             }
             continue;
         }
-        if (!tt_schema_decode_field(field, &member->value, data, file, diags)) {
+        if (!decode_labeled(field, field->name, &member->value, data, file, diags)) {
             ok = false;
         }
     }

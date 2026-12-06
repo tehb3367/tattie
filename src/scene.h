@@ -19,6 +19,10 @@ typedef struct TtScene {
 void tt_scene_init(TtScene *scene);
 void tt_scene_free(TtScene *scene);
 
+struct TtJsoncDoc;
+
+bool tt_scene_load_doc(TtWorld *world, const char *file, const struct TtJsoncDoc *doc,
+                       TtScene *scene, TtDiagnostics *diags);
 bool tt_scene_load_buffer(TtWorld *world, const char *file, const char *src, size_t len,
                           TtScene *scene, TtDiagnostics *diags);
 bool tt_scene_spawn_buffer(TtWorld *world, TtScene *scene, const char *file, const char *src,

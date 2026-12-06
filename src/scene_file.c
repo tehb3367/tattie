@@ -141,6 +141,16 @@ bool tt_scene_load_file(TtWorld *world, const char *path, TtScene *scene, TtDiag
     return ok;
 }
 
+static void hint_parse_error(TtDiagnostics *diags, const char *message) {
+    if (strncmp(message, "expected ',' or ']'", 19) == 0) {
+        tt_diag_hint(diags, "is a ',' missing after the previous array element?");
+    } else if (strncmp(message, "expected ',' or '}'", 19) == 0) {
+        tt_diag_hint(diags, "is a ',' missing after the previous key/value pair?");
+    } else if (strncmp(message, "object keys must be double-quoted", 33) == 0) {
+        tt_diag_hint(diags, "wrap the key in double quotes, e.g. \"version\": 1");
+    }
+}
+
 bool tt_scene_check_file(const char *path, TtDiagnostics *diags) {
     char *data = NULL;
     size_t len = 0;
@@ -149,22 +159,25 @@ bool tt_scene_check_file(const char *path, TtDiagnostics *diags) {
         tt_diag_add(diags, TT_SEVERITY_ERROR, path, 0u, 0u, "cannot read file: %s", reason);
         return false;
     }
-    bool ok = tt_scene_load_buffer(NULL, path, data, len, NULL, diags);
     TtJsoncError err;
     TtJsoncDoc *doc = tt_jsonc_parse(data, len, &err);
-    if (doc != NULL) {
-        const TtJsoncValue *root = tt_jsonc_root(doc);
-        if (root->kind == TT_JSONC_OBJECT) {
-            TtStyle style;
-            bool has_style = false;
-            bool style_ok =
-                check_style_ref(path, tt_jsonc_get(root, "style"), &style, &has_style, diags);
-            bool mesh_ok =
-                check_mesh_refs(path, tt_jsonc_get(root, "entities"), &style, has_style, diags);
-            ok = ok && style_ok && mesh_ok;
-        }
-        tt_jsonc_free(doc);
-    }
     free(data);
+    if (doc == NULL) {
+        tt_diag_add(diags, TT_SEVERITY_ERROR, path, err.line, err.col, "%s", err.message);
+        hint_parse_error(diags, err.message);
+        return false;
+    }
+    bool ok = tt_scene_load_doc(NULL, path, doc, NULL, diags);
+    const TtJsoncValue *root = tt_jsonc_root(doc);
+    if (root->kind == TT_JSONC_OBJECT) {
+        TtStyle style;
+        bool has_style = false;
+        bool style_ok =
+            check_style_ref(path, tt_jsonc_get(root, "style"), &style, &has_style, diags);
+        bool mesh_ok =
+            check_mesh_refs(path, tt_jsonc_get(root, "entities"), &style, has_style, diags);
+        ok = ok && style_ok && mesh_ok;
+    }
+    tt_jsonc_free(doc);
     return ok && !diags->out_of_memory;
 }
