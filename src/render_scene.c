@@ -126,8 +126,14 @@ bool tt_texture_format_is_srgb(WGPUTextureFormat format) {
 }
 
 static float srgb_to_linear(float c) {
+    if (c <= 0.0f) {
+        return 0.0f;
+    }
     if (c <= 0.04045f) {
         return c / 12.92f;
+    }
+    if (c >= 1.0f) {
+        return 1.0f;
     }
     return powf((c + 0.055f) / 1.055f, 2.4f);
 }
@@ -396,12 +402,24 @@ static bool ensure_object_capacity(TtSceneRenderer *r, uint32_t count, char *err
     while (capacity < count) {
         capacity *= 2u;
     }
-    unsigned char *staging = realloc(r->object_staging, (size_t)capacity * r->object_stride);
+    size_t old_bytes = (size_t)r->object_capacity * r->object_stride;
+    size_t new_bytes = (size_t)capacity * r->object_stride;
+    unsigned char *staging = realloc(r->object_staging, new_bytes);
     if (staging == NULL) {
         set_error(err, err_size, "out of memory for scene objects");
         return false;
     }
+    if (new_bytes > old_bytes) {
+        memset(staging + old_bytes, 0, new_bytes - old_bytes);
+    }
     r->object_staging = staging;
+    unsigned char *uploaded = realloc(r->object_uploaded, new_bytes);
+    if (uploaded == NULL) {
+        set_error(err, err_size, "out of memory for scene objects");
+        return false;
+    }
+    r->object_uploaded = uploaded;
+    r->has_last_objects = false;
     if (r->object_buffer != NULL) {
         wgpuBufferRelease(r->object_buffer);
     }
@@ -542,28 +560,70 @@ static void camera_view_proj(const TtTransform *transform, const TtCamera *camer
 static bool object_uniforms(const TtTransform *transform, const TtShape *shape,
                             ObjectUniforms *out) {
     const float *s = transform->scale;
-    if (s[0] == 0.0f || s[1] == 0.0f || s[2] == 0.0f || !isfinite(s[0]) || !isfinite(s[1]) ||
-        !isfinite(s[2])) {
+    float sx = s[0];
+    float sy = s[1];
+    float sz = s[2];
+    if (sx == 0.0f || sy == 0.0f || sz == 0.0f || !isfinite(sx) || !isfinite(sy) ||
+        !isfinite(sz)) {
         return false;
     }
-    mat4 rotation;
-    rotation_matrix(transform->rotation_xyzw, rotation);
-    vec3 position = {transform->position[0], transform->position[1], transform->position[2]};
-    vec3 scale = {s[0], s[1], s[2]};
-    vec3 inverse_scale = {1.0f / s[0], 1.0f / s[1], 1.0f / s[2]};
-    mat4 model;
-    glm_translate_make(model, position);
-    glm_mat4_mul(model, rotation, model);
-    glm_scale(model, scale);
-    mat4 normal;
-    glm_mat4_copy(rotation, normal);
-    glm_scale(normal, inverse_scale);
-    memcpy(out->model, model, sizeof out->model);
-    memcpy(out->normal, normal, sizeof out->normal);
+    float inv_sx = 1.0f / sx;
+    float inv_sy = 1.0f / sy;
+    float inv_sz = 1.0f / sz;
+    const float *q = transform->rotation_xyzw;
+    if (q[0] == 0.0f && q[1] == 0.0f && q[2] == 0.0f && q[3] != 0.0f) {
+        memset(out->model, 0, sizeof out->model);
+        out->model[0] = sx;
+        out->model[5] = sy;
+        out->model[10] = sz;
+        out->model[12] = transform->position[0];
+        out->model[13] = transform->position[1];
+        out->model[14] = transform->position[2];
+        out->model[15] = 1.0f;
+        memset(out->normal, 0, sizeof out->normal);
+        out->normal[0] = inv_sx;
+        out->normal[5] = inv_sy;
+        out->normal[10] = inv_sz;
+        out->normal[15] = 1.0f;
+    } else {
+        mat4 rot;
+        rotation_matrix(q, rot);
+        out->model[0] = rot[0][0] * sx;
+        out->model[1] = rot[0][1] * sx;
+        out->model[2] = rot[0][2] * sx;
+        out->model[3] = 0.0f;
+        out->model[4] = rot[1][0] * sy;
+        out->model[5] = rot[1][1] * sy;
+        out->model[6] = rot[1][2] * sy;
+        out->model[7] = 0.0f;
+        out->model[8] = rot[2][0] * sz;
+        out->model[9] = rot[2][1] * sz;
+        out->model[10] = rot[2][2] * sz;
+        out->model[11] = 0.0f;
+        out->model[12] = transform->position[0];
+        out->model[13] = transform->position[1];
+        out->model[14] = transform->position[2];
+        out->model[15] = 1.0f;
+
+        out->normal[0] = rot[0][0] * inv_sx;
+        out->normal[1] = rot[0][1] * inv_sx;
+        out->normal[2] = rot[0][2] * inv_sx;
+        out->normal[3] = 0.0f;
+        out->normal[4] = rot[1][0] * inv_sy;
+        out->normal[5] = rot[1][1] * inv_sy;
+        out->normal[6] = rot[1][2] * inv_sy;
+        out->normal[7] = 0.0f;
+        out->normal[8] = rot[2][0] * inv_sz;
+        out->normal[9] = rot[2][1] * inv_sz;
+        out->normal[10] = rot[2][2] * inv_sz;
+        out->normal[11] = 0.0f;
+        out->normal[12] = 0.0f;
+        out->normal[13] = 0.0f;
+        out->normal[14] = 0.0f;
+        out->normal[15] = 1.0f;
+    }
     for (int i = 0; i < 3; ++i) {
-        float c = shape->color[i];
-        c = c < 0.0f ? 0.0f : (c > 1.0f ? 1.0f : c);
-        out->color[i] = srgb_to_linear(c);
+        out->color[i] = srgb_to_linear(shape->color[i]);
     }
     out->color[3] = 1.0f;
     return true;
@@ -741,12 +801,20 @@ bool tt_scene_renderer_encode_eye(TtSceneRenderer *r, WGPUCommandEncoder encoder
     if (!ensure_object_capacity(r, count, err, err_size)) {
         return false;
     }
-    uint32_t kinds[MIN_OBJECT_CAPACITY];
-    uint32_t *kind_list = count <= MIN_OBJECT_CAPACITY ? kinds : malloc(count * sizeof *kind_list);
-    if (kind_list == NULL) {
-        set_error(err, err_size, "out of memory for scene objects");
-        return false;
+    if (count > r->kind_capacity) {
+        uint32_t next = r->kind_capacity > 0u ? r->kind_capacity : MIN_OBJECT_CAPACITY;
+        while (next < count) {
+            next *= 2u;
+        }
+        uint32_t *grown = realloc(r->kind_list, (size_t)next * sizeof *grown);
+        if (grown == NULL) {
+            set_error(err, err_size, "out of memory for scene objects");
+            return false;
+        }
+        r->kind_list = grown;
+        r->kind_capacity = next;
     }
+    uint32_t *kind_list = r->kind_list;
     uint32_t drawn = 0u;
     if (shape_id != TT_COMPONENT_INVALID) {
         TtQuery query = tt_query_begin(world, &shape_id, 1u);
@@ -754,12 +822,11 @@ bool tt_scene_renderer_encode_eye(TtSceneRenderer *r, WGPUCommandEncoder encoder
             const TtShape *shape = tt_query_term(&query, 0u);
             TtTransform transform;
             transform_of(world, transform_id, query.entity, &transform);
-            ObjectUniforms object;
-            memset(&object, 0, sizeof object);
-            if (!object_uniforms(&transform, shape, &object)) {
+            ObjectUniforms *object =
+                (ObjectUniforms *)(void *)(r->object_staging + (size_t)drawn * r->object_stride);
+            if (!object_uniforms(&transform, shape, object)) {
                 continue;
             }
-            memcpy(r->object_staging + (size_t)drawn * r->object_stride, &object, sizeof object);
             kind_list[drawn] = (uint32_t)tt_shape_kind(shape);
             drawn += 1u;
         }
@@ -771,8 +838,14 @@ bool tt_scene_renderer_encode_eye(TtSceneRenderer *r, WGPUCommandEncoder encoder
     fill_frame(r, view_proj, &frame);
     wgpuQueueWriteBuffer(r->queue, r->frame_buffer, 0u, &frame, sizeof frame);
     if (drawn > 0u) {
-        wgpuQueueWriteBuffer(r->queue, r->object_buffer, 0u, r->object_staging,
-                             (size_t)drawn * r->object_stride);
+        size_t obj_bytes = (size_t)drawn * r->object_stride;
+        if (!r->has_last_objects || r->last_uploaded_objects != drawn ||
+            memcmp(r->object_uploaded, r->object_staging, obj_bytes) != 0) {
+            wgpuQueueWriteBuffer(r->queue, r->object_buffer, 0u, r->object_staging, obj_bytes);
+            memcpy(r->object_uploaded, r->object_staging, obj_bytes);
+            r->last_uploaded_objects = drawn;
+            r->has_last_objects = true;
+        }
     }
 
     WGPURenderPassColorAttachment color = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
@@ -807,15 +880,13 @@ bool tt_scene_renderer_encode_eye(TtSceneRenderer *r, WGPUCommandEncoder encoder
     }
     wgpuRenderPassEncoderEnd(pass);
     wgpuRenderPassEncoderRelease(pass);
-    if (kind_list != kinds) {
-        free(kind_list);
-    }
     r->last_object_count = drawn;
     return true;
 }
 
 void tt_scene_renderer_release(TtSceneRenderer *r) {
     tt_toon_renderer_release(&r->toon);
+    free(r->kind_list);
     if (r->depth_view != NULL) {
         wgpuTextureViewRelease(r->depth_view);
     }
@@ -844,6 +915,7 @@ void tt_scene_renderer_release(TtSceneRenderer *r) {
         wgpuBindGroupLayoutRelease(r->bind_layout);
     }
     free(r->object_staging);
+    free(r->object_uploaded);
     memset(r, 0, sizeof *r);
 }
 

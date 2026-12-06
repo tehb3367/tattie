@@ -38,6 +38,11 @@ typedef struct TtSceneRenderer {
     uint32_t object_stride;
     uint32_t object_capacity;
     unsigned char *object_staging;
+    unsigned char *object_uploaded;
+    uint32_t last_uploaded_objects;
+    bool has_last_objects;
+    uint32_t *kind_list;
+    uint32_t kind_capacity;
     WGPUTexture depth_texture;
     WGPUTextureView depth_view;
     uint32_t depth_width;

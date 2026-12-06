@@ -66,18 +66,6 @@ typedef struct ToonObjectUniforms {
     float flags[4];
 } ToonObjectUniforms;
 
-typedef struct ToonDrawItem {
-    uint32_t uniform_index;
-    bool is_builtin;
-    uint32_t builtin_kind;
-    uint32_t mesh_index;
-    uint32_t primitive_index;
-    bool cast_shadow;
-    bool outline;
-    bool double_sided;
-    bool mirrored;
-} ToonDrawItem;
-
 typedef struct BuiltinBuilder {
     ToonGpuVertex *vertices;
     uint32_t *indices;
@@ -86,14 +74,23 @@ typedef struct BuiltinBuilder {
 } BuiltinBuilder;
 
 typedef struct SmoothSlot {
-    bool used;
     int32_t qx;
     int32_t qy;
     int32_t qz;
     float nx;
     float ny;
     float nz;
+    uint8_t used;
+    uint8_t valid;
 } SmoothSlot;
+
+typedef struct SmoothScratch {
+    SmoothSlot *table;
+    size_t table_cap;
+    uint32_t *slot_indices;
+    uint32_t *touched;
+    uint32_t vert_cap;
+} SmoothScratch;
 
 static const char toon_wgsl_head[] =
     "struct Frame {\n"
@@ -354,9 +351,14 @@ static float clamp01(float x) {
 }
 
 static float srgb_to_linear(float c) {
-    c = clamp01(c);
+    if (!isfinite(c) || c <= 0.0f) {
+        return 0.0f;
+    }
     if (c <= 0.04045f) {
         return c / 12.92f;
+    }
+    if (c >= 1.0f) {
+        return 1.0f;
     }
     return powf((c + 0.055f) / 1.055f, 2.4f);
 }
@@ -1049,13 +1051,20 @@ static bool upload_ramp_texture(TtToonRenderer *t, const TtStyleRamp *ramp, char
         pixels[i * 4u + 2u] = float_to_u8(ramp->stops[src][2]);
         pixels[i * 4u + 3u] = 255u;
     }
-    WGPUTexelCopyTextureInfo dst = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
-    dst.texture = t->ramp_texture;
-    WGPUTexelCopyBufferLayout layout = WGPU_TEXEL_COPY_BUFFER_LAYOUT_INIT;
-    layout.bytesPerRow = width * 4u;
-    layout.rowsPerImage = 1u;
-    WGPUExtent3D extent = {width, 1u, 1u};
-    wgpuQueueWriteTexture(t->queue, &dst, pixels, (size_t)width * 4u, &layout, &extent);
+    size_t pixel_bytes = (size_t)width * 4u;
+    if (need_recreate || !t->has_last_ramp || t->last_ramp_width != width ||
+        memcmp(t->last_ramp_pixels, pixels, pixel_bytes) != 0) {
+        WGPUTexelCopyTextureInfo dst = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
+        dst.texture = t->ramp_texture;
+        WGPUTexelCopyBufferLayout layout = WGPU_TEXEL_COPY_BUFFER_LAYOUT_INIT;
+        layout.bytesPerRow = width * 4u;
+        layout.rowsPerImage = 1u;
+        WGPUExtent3D extent = {width, 1u, 1u};
+        wgpuQueueWriteTexture(t->queue, &dst, pixels, pixel_bytes, &layout, &extent);
+        memcpy(t->last_ramp_pixels, pixels, pixel_bytes);
+        t->last_ramp_width = width;
+        t->has_last_ramp = true;
+    }
 
     bool filter_changed = t->ramp_filter != ramp->filter;
     t->ramp_filter = ramp->filter;
@@ -1095,12 +1104,24 @@ static bool ensure_object_capacity(TtToonRenderer *t, uint32_t count, char *err,
     while (cap < count) {
         cap *= 2u;
     }
-    unsigned char *staging = realloc(t->object_staging, (size_t)cap * t->object_stride);
+    size_t old_bytes = (size_t)t->object_capacity * t->object_stride;
+    size_t new_bytes = (size_t)cap * t->object_stride;
+    unsigned char *staging = realloc(t->object_staging, new_bytes);
     if (staging == NULL) {
         set_err(err, err_size, "out of memory for toon objects");
         return false;
     }
+    if (new_bytes > old_bytes) {
+        memset(staging + old_bytes, 0, new_bytes - old_bytes);
+    }
     t->object_staging = staging;
+    unsigned char *uploaded = realloc(t->object_uploaded, new_bytes);
+    if (uploaded == NULL) {
+        set_err(err, err_size, "out of memory for toon objects");
+        return false;
+    }
+    t->object_uploaded = uploaded;
+    t->has_last_objects = false;
     if (t->object_buffer != NULL) {
         wgpuBufferRelease(t->object_buffer);
     }
@@ -1115,14 +1136,59 @@ static bool ensure_object_capacity(TtToonRenderer *t, uint32_t count, char *err,
     return true;
 }
 
+static void update_style_cache(TtToonRenderer *t) {
+    TtToonStyleCache *c = &t->style_cache;
+    float ldx = t->style.light.direction[0];
+    float ldy = t->style.light.direction[1];
+    float ldz = t->style.light.direction[2];
+    float llen = sqrtf(ldx * ldx + ldy * ldy + ldz * ldz);
+    if (llen > 1e-6f) {
+        c->light_dir[0] = ldx / llen;
+        c->light_dir[1] = ldy / llen;
+        c->light_dir[2] = ldz / llen;
+    } else {
+        c->light_dir[0] = -0.45f;
+        c->light_dir[1] = 0.80f;
+        c->light_dir[2] = 0.40f;
+    }
+    for (int k = 0; k < 3; ++k) {
+        c->light_color[k] = srgb_to_linear(t->style.light.color[k]);
+        c->ambient_color[k] = srgb_to_linear(t->style.light.ambient[k]);
+        c->shadow_tint[k] = srgb_to_linear(t->style.light.shadow_tint[k]);
+        c->rim_color[k] = srgb_to_linear(t->style.rim.color[k]);
+        c->outline_color[k] = srgb_to_linear(t->style.outline.color[k]);
+    }
+    c->rim_color[3] = t->style.rim.strength > 0.0f ? t->style.rim.strength : 0.0f;
+    c->outline_color[3] = t->style.outline.width > 0.0f ? t->style.outline.width : 0.0f;
+    for (size_t i = 0; i < t->style.palette_count && i < TT_STYLE_MAX_PALETTE; ++i) {
+        c->palette_linear[i][0] = srgb_to_linear(t->style.palette[i].color[0]);
+        c->palette_linear[i][1] = srgb_to_linear(t->style.palette[i].color[1]);
+        c->palette_linear[i][2] = srgb_to_linear(t->style.palette[i].color[2]);
+    }
+    const float *bg = t->style.background;
+    if (!t->shader_encodes_srgb) {
+        c->clear_color.r = srgb_to_linear(bg[0]);
+        c->clear_color.g = srgb_to_linear(bg[1]);
+        c->clear_color.b = srgb_to_linear(bg[2]);
+    } else {
+        c->clear_color.r = clamp01(bg[0]);
+        c->clear_color.g = clamp01(bg[1]);
+        c->clear_color.b = clamp01(bg[2]);
+    }
+    c->clear_color.a = 1.0;
+}
+
 bool tt_toon_renderer_init(TtToonRenderer *t, WGPUDevice device, WGPUQueue queue,
                            WGPUTextureFormat color_format, char *err, size_t err_size) {
+    _Static_assert(sizeof(ToonFrameUniforms) <= sizeof t->last_frame_bytes,
+                   "last_frame_bytes buffer too small for ToonFrameUniforms");
     memset(t, 0, sizeof *t);
     t->device = device;
     t->queue = queue;
     t->color_format = color_format;
     t->shader_encodes_srgb = !tt_texture_format_is_srgb(color_format);
     tt_style_default(&t->style);
+    update_style_cache(t);
 
     WGPULimits limits = WGPU_LIMITS_INIT;
     uint32_t alignment = TOON_DEFAULT_ALIGN;
@@ -1195,32 +1261,40 @@ bool tt_toon_renderer_set_style(TtToonRenderer *t, const TtStyle *style, char *e
         t->has_style = previous_has;
         return false;
     }
+    update_style_cache(t);
     return true;
 }
 
 void tt_toon_renderer_clear_style(TtToonRenderer *t) {
     t->has_style = false;
     tt_style_default(&t->style);
+    update_style_cache(t);
     char ignored[64];
     (void)upload_ramp_texture(t, &t->style.ramp, ignored, sizeof ignored);
 }
 
+static void clear_raw_path_cache(TtToonRenderer *t) {
+    for (size_t i = 0; i < t->raw_path_count; ++i) {
+        free(t->raw_path_cache[i].raw_path);
+    }
+    t->raw_path_count = 0u;
+}
+
 void tt_toon_renderer_set_base_path(TtToonRenderer *t, const char *scene_path) {
-    if (scene_path == NULL) {
-        t->base_path[0] = '\0';
+    const char *next = scene_path != NULL ? scene_path : "";
+    if (strncmp(t->base_path, next, sizeof t->base_path) == 0) {
         return;
     }
-    snprintf(t->base_path, sizeof t->base_path, "%s", scene_path);
+    snprintf(t->base_path, sizeof t->base_path, "%s", next);
+    clear_raw_path_cache(t);
 }
 
 static void release_gpu_mesh(TtToonGpuMesh *m) {
-    for (uint32_t i = 0; i < m->primitive_count; ++i) {
-        if (m->primitives[i].vertex_buffer != NULL) {
-            wgpuBufferRelease(m->primitives[i].vertex_buffer);
-        }
-        if (m->primitives[i].index_buffer != NULL) {
-            wgpuBufferRelease(m->primitives[i].index_buffer);
-        }
+    if (m->vertex_buffer != NULL) {
+        wgpuBufferRelease(m->vertex_buffer);
+    }
+    if (m->index_buffer != NULL) {
+        wgpuBufferRelease(m->index_buffer);
     }
     free(m->primitives);
     for (uint32_t i = 0; i < m->texture_count; ++i) {
@@ -1244,6 +1318,7 @@ void tt_toon_renderer_clear_cache(TtToonRenderer *t) {
         release_gpu_mesh(&t->mesh_cache[i]);
     }
     t->mesh_cache_count = 0u;
+    clear_raw_path_cache(t);
     for (size_t i = 0; i < t->failed_mesh_count; ++i) {
         free(t->failed_mesh_paths[i]);
     }
@@ -1273,15 +1348,50 @@ static int32_t quantize_coord(float x) {
     return (int32_t)floor(scaled + 0.5);
 }
 
-static bool build_gpu_vertices(const TtMeshVertex *src, uint32_t count, ToonGpuVertex *dst) {
+static void smooth_scratch_free(SmoothScratch *s) {
+    free(s->table);
+    free(s->slot_indices);
+    free(s->touched);
+    memset(s, 0, sizeof *s);
+}
+
+static bool build_gpu_vertices(const TtMeshVertex *src, uint32_t count, ToonGpuVertex *dst,
+                               SmoothScratch *scratch) {
+    _Static_assert(offsetof(ToonGpuVertex, pos) == offsetof(TtMeshVertex, pos) &&
+                       offsetof(ToonGpuVertex, normal) == offsetof(TtMeshVertex, normal) &&
+                       offsetof(ToonGpuVertex, uv) == offsetof(TtMeshVertex, uv) &&
+                       offsetof(ToonGpuVertex, smooth_normal) == sizeof(TtMeshVertex),
+                   "ToonGpuVertex prefix layout must match TtMeshVertex");
     size_t cap = 16u;
     while (cap < (size_t)count * 2u + 8u) {
         cap *= 2u;
     }
-    SmoothSlot *table = calloc(cap, sizeof *table);
-    if (table == NULL) {
-        return false;
+    if (cap > scratch->table_cap) {
+        free(scratch->table);
+        scratch->table = calloc(cap, sizeof *scratch->table);
+        if (scratch->table == NULL) {
+            scratch->table_cap = 0u;
+            return false;
+        }
+        scratch->table_cap = cap;
     }
+    if (count > scratch->vert_cap) {
+        uint32_t *si = realloc(scratch->slot_indices, (size_t)count * sizeof *si);
+        if (si == NULL) {
+            return false;
+        }
+        scratch->slot_indices = si;
+        uint32_t *tc = realloc(scratch->touched, (size_t)count * sizeof *tc);
+        if (tc == NULL) {
+            return false;
+        }
+        scratch->touched = tc;
+        scratch->vert_cap = count;
+    }
+    SmoothSlot *table = scratch->table;
+    uint32_t *slot_indices = scratch->slot_indices;
+    uint32_t *touched = scratch->touched;
+    uint32_t touched_count = 0u;
     size_t mask = cap - 1u;
     for (uint32_t i = 0; i < count; ++i) {
         int32_t qx = quantize_coord(src[i].pos[0]);
@@ -1293,40 +1403,52 @@ static bool build_gpu_vertices(const TtMeshVertex *src, uint32_t count, ToonGpuV
             idx = (idx + 1u) & mask;
         }
         if (!table[idx].used) {
-            table[idx].used = true;
+            table[idx].used = 1u;
             table[idx].qx = qx;
             table[idx].qy = qy;
             table[idx].qz = qz;
+            table[idx].nx = src[i].normal[0];
+            table[idx].ny = src[i].normal[1];
+            table[idx].nz = src[i].normal[2];
+            touched[touched_count++] = (uint32_t)idx;
+        } else {
+            table[idx].nx += src[i].normal[0];
+            table[idx].ny += src[i].normal[1];
+            table[idx].nz += src[i].normal[2];
         }
-        table[idx].nx += src[i].normal[0];
-        table[idx].ny += src[i].normal[1];
-        table[idx].nz += src[i].normal[2];
+        slot_indices[i] = (uint32_t)idx;
     }
-    for (uint32_t i = 0; i < count; ++i) {
-        memcpy(dst[i].pos, src[i].pos, sizeof dst[i].pos);
-        memcpy(dst[i].normal, src[i].normal, sizeof dst[i].normal);
-        memcpy(dst[i].uv, src[i].uv, sizeof dst[i].uv);
-        int32_t qx = quantize_coord(src[i].pos[0]);
-        int32_t qy = quantize_coord(src[i].pos[1]);
-        int32_t qz = quantize_coord(src[i].pos[2]);
-        size_t idx = (size_t)hash_quantized(qx, qy, qz) & mask;
-        while (table[idx].used &&
-               (table[idx].qx != qx || table[idx].qy != qy || table[idx].qz != qz)) {
-            idx = (idx + 1u) & mask;
-        }
-        float sx = table[idx].nx;
-        float sy = table[idx].ny;
-        float sz = table[idx].nz;
+    for (uint32_t k = 0; k < touched_count; ++k) {
+        SmoothSlot *s = &table[touched[k]];
+        float sx = s->nx;
+        float sy = s->ny;
+        float sz = s->nz;
         float len = sqrtf(sx * sx + sy * sy + sz * sz);
         if (len > 1e-6f) {
-            dst[i].smooth_normal[0] = sx / len;
-            dst[i].smooth_normal[1] = sy / len;
-            dst[i].smooth_normal[2] = sz / len;
+            s->nx = sx / len;
+            s->ny = sy / len;
+            s->nz = sz / len;
+            s->valid = 1u;
         } else {
-            memcpy(dst[i].smooth_normal, src[i].normal, sizeof dst[i].smooth_normal);
+            s->valid = 0u;
         }
     }
-    free(table);
+    for (uint32_t i = 0; i < count; ++i) {
+        memcpy(&dst[i], &src[i], sizeof(TtMeshVertex));
+        const SmoothSlot *s = &table[slot_indices[i]];
+        if (s->valid) {
+            dst[i].smooth_normal[0] = s->nx;
+            dst[i].smooth_normal[1] = s->ny;
+            dst[i].smooth_normal[2] = s->nz;
+        } else {
+            dst[i].smooth_normal[0] = src[i].normal[0];
+            dst[i].smooth_normal[1] = src[i].normal[1];
+            dst[i].smooth_normal[2] = src[i].normal[2];
+        }
+    }
+    for (uint32_t k = 0; k < touched_count; ++k) {
+        table[touched[k]].used = 0u;
+    }
     return true;
 }
 
@@ -1335,6 +1457,12 @@ static char *resolve_mesh_path(const TtToonRenderer *t, const char *raw_path) {
         return NULL;
     }
     return tt_path_resolve_asset(t->base_path, raw_path);
+}
+
+static bool primitive_material_equal(const TtPrimitive *a, const TtPrimitive *b) {
+    return a->double_sided == b->double_sided &&
+           a->base_color_texture == b->base_color_texture &&
+           memcmp(a->base_color_factor, b->base_color_factor, sizeof a->base_color_factor) == 0;
 }
 
 static bool upload_mesh_to_gpu(TtToonRenderer *t, const char *resolved_path, const TtMeshData *data,
@@ -1405,48 +1533,167 @@ static bool upload_mesh_to_gpu(TtToonRenderer *t, const char *resolved_path, con
     }
 
     if (data->primitive_count > 0u) {
-        out->primitives = calloc(data->primitive_count, sizeof *out->primitives);
-        if (out->primitives == NULL) {
+        uint64_t total_verts = 0u;
+        uint64_t total_indices = 0u;
+        uint32_t *prim_vbase = calloc(data->primitive_count, sizeof *prim_vbase);
+        uint32_t *prim_group = malloc((size_t)data->primitive_count * sizeof *prim_group);
+        uint32_t *group_rep = malloc((size_t)data->primitive_count * sizeof *group_rep);
+        if (prim_vbase == NULL || prim_group == NULL || group_rep == NULL) {
+            free(prim_vbase);
+            free(prim_group);
+            free(group_rep);
             release_gpu_mesh(out);
             set_err(err, err_size, "out of memory allocating GPU primitives");
             return false;
         }
-        out->primitive_count = data->primitive_count;
+        uint32_t group_count = 0u;
         for (uint32_t i = 0; i < data->primitive_count; ++i) {
             const TtPrimitive *p = &data->primitives[i];
-            TtToonGpuPrimitive *gp = &out->primitives[i];
-            memcpy(gp->base_color_factor, p->base_color_factor, sizeof gp->base_color_factor);
-            gp->base_color_texture = p->base_color_texture;
-            gp->double_sided = p->double_sided;
-            gp->index_count = p->index_count;
+            prim_group[i] = UINT32_MAX;
             if (p->vertex_count == 0u || p->index_count == 0u) {
                 continue;
             }
-            ToonGpuVertex *verts = malloc((size_t)p->vertex_count * sizeof *verts);
-            if (verts == NULL || !build_gpu_vertices(p->vertices, p->vertex_count, verts)) {
+            prim_vbase[i] = (uint32_t)total_verts;
+            total_verts += p->vertex_count;
+            total_indices += p->index_count;
+            uint32_t found = UINT32_MAX;
+            for (uint32_t g = 0; g < group_count; ++g) {
+                if (primitive_material_equal(p, &data->primitives[group_rep[g]])) {
+                    found = g;
+                    break;
+                }
+            }
+            if (found == UINT32_MAX) {
+                found = group_count;
+                group_rep[group_count++] = i;
+            }
+            prim_group[i] = found;
+        }
+        for (uint32_t a = 1u; a < group_count; ++a) {
+            uint32_t key_rep = group_rep[a];
+            const TtPrimitive *kp = &data->primitives[key_rep];
+            uint32_t b = a;
+            while (b > 0u) {
+                const TtPrimitive *prev = &data->primitives[group_rep[b - 1u]];
+                bool less = (int)kp->double_sided < (int)prev->double_sided ||
+                            (kp->double_sided == prev->double_sided &&
+                             kp->base_color_texture < prev->base_color_texture);
+                if (!less) {
+                    break;
+                }
+                group_rep[b] = group_rep[b - 1u];
+                b -= 1u;
+            }
+            group_rep[b] = key_rep;
+        }
+        for (uint32_t i = 0; i < data->primitive_count; ++i) {
+            if (prim_group[i] == UINT32_MAX) {
+                continue;
+            }
+            for (uint32_t g = 0; g < group_count; ++g) {
+                if (primitive_material_equal(&data->primitives[i],
+                                             &data->primitives[group_rep[g]])) {
+                    prim_group[i] = g;
+                    break;
+                }
+            }
+        }
+        if (group_count > 0u && total_verts > 0u && total_indices > 0u &&
+            total_verts <= UINT32_MAX) {
+            out->primitives = calloc(group_count, sizeof *out->primitives);
+            ToonGpuVertex *verts = malloc((size_t)total_verts * sizeof *verts);
+            uint32_t *indices = malloc((size_t)total_indices * sizeof *indices);
+            if (out->primitives == NULL || verts == NULL || indices == NULL) {
+                free(prim_vbase);
+                free(prim_group);
+                free(group_rep);
                 free(verts);
+                free(indices);
                 release_gpu_mesh(out);
                 set_err(err, err_size, "out of memory building smooth normals");
                 return false;
             }
-            uint64_t vbytes = (uint64_t)p->vertex_count * sizeof *verts;
-            uint64_t ibytes = (uint64_t)p->index_count * sizeof(uint32_t);
-            gp->vertex_buffer = create_gpu_buffer(t->device, "gltf vertices",
-                                                  WGPUBufferUsage_Vertex | WGPUBufferUsage_CopyDst,
-                                                  vbytes);
-            gp->index_buffer = create_gpu_buffer(t->device, "gltf indices",
-                                                 WGPUBufferUsage_Index | WGPUBufferUsage_CopyDst,
-                                                 ibytes);
-            if (gp->vertex_buffer == NULL || gp->index_buffer == NULL) {
+            out->primitive_count = group_count;
+            SmoothScratch scratch;
+            memset(&scratch, 0, sizeof scratch);
+            bool ok = true;
+            for (uint32_t i = 0; i < data->primitive_count; ++i) {
+                const TtPrimitive *p = &data->primitives[i];
+                if (prim_group[i] == UINT32_MAX) {
+                    continue;
+                }
+                if (!build_gpu_vertices(p->vertices, p->vertex_count, verts + prim_vbase[i],
+                                        &scratch)) {
+                    ok = false;
+                    break;
+                }
+            }
+            smooth_scratch_free(&scratch);
+            if (!ok) {
+                free(prim_vbase);
+                free(prim_group);
+                free(group_rep);
                 free(verts);
+                free(indices);
+                release_gpu_mesh(out);
+                set_err(err, err_size, "out of memory building smooth normals");
+                return false;
+            }
+            uint32_t i_cursor = 0u;
+            for (uint32_t g = 0; g < group_count; ++g) {
+                const TtPrimitive *rep = &data->primitives[group_rep[g]];
+                TtToonGpuPrimitive *gp = &out->primitives[g];
+                memcpy(gp->base_color_factor, rep->base_color_factor, sizeof gp->base_color_factor);
+                gp->base_color_texture = rep->base_color_texture;
+                gp->double_sided = rep->double_sided;
+                gp->first_index = i_cursor;
+                gp->base_vertex = 0;
+                uint32_t g_indices = 0u;
+                for (uint32_t i = 0; i < data->primitive_count; ++i) {
+                    if (prim_group[i] != g) {
+                        continue;
+                    }
+                    const TtPrimitive *p = &data->primitives[i];
+                    uint32_t vbase = prim_vbase[i];
+                    const uint32_t *src_idx = p->indices;
+                    uint32_t *dst_idx = indices + i_cursor;
+                    if (vbase == 0u) {
+                        memcpy(dst_idx, src_idx, (size_t)p->index_count * sizeof(uint32_t));
+                    } else {
+                        for (uint32_t j = 0; j < p->index_count; ++j) {
+                            dst_idx[j] = src_idx[j] + vbase;
+                        }
+                    }
+                    i_cursor += p->index_count;
+                    g_indices += p->index_count;
+                }
+                gp->index_count = g_indices;
+            }
+            out->total_index_count = i_cursor;
+            uint64_t vbytes = total_verts * sizeof *verts;
+            uint64_t ibytes = (uint64_t)i_cursor * sizeof(uint32_t);
+            out->vertex_buffer = create_gpu_buffer(
+                t->device, "gltf vertices", WGPUBufferUsage_Vertex | WGPUBufferUsage_CopyDst, vbytes);
+            out->index_buffer = create_gpu_buffer(
+                t->device, "gltf indices", WGPUBufferUsage_Index | WGPUBufferUsage_CopyDst, ibytes);
+            if (out->vertex_buffer == NULL || out->index_buffer == NULL) {
+                free(prim_vbase);
+                free(prim_group);
+                free(group_rep);
+                free(verts);
+                free(indices);
                 release_gpu_mesh(out);
                 set_err(err, err_size, "could not create glTF GPU buffers");
                 return false;
             }
-            wgpuQueueWriteBuffer(t->queue, gp->vertex_buffer, 0u, verts, (size_t)vbytes);
-            wgpuQueueWriteBuffer(t->queue, gp->index_buffer, 0u, p->indices, (size_t)ibytes);
+            wgpuQueueWriteBuffer(t->queue, out->vertex_buffer, 0u, verts, (size_t)vbytes);
+            wgpuQueueWriteBuffer(t->queue, out->index_buffer, 0u, indices, (size_t)ibytes);
             free(verts);
+            free(indices);
         }
+        free(prim_vbase);
+        free(prim_group);
+        free(group_rep);
     }
     return true;
 }
@@ -1510,8 +1757,56 @@ static ToonMeshLookup load_mesh_into_cache(TtToonRenderer *t, char *resolved,
     return TOON_MESH_READY;
 }
 
+static uint32_t hash_cstr(const char *s) {
+    uint32_t h = 2166136261u;
+    for (const unsigned char *p = (const unsigned char *)s; *p != 0u; ++p) {
+        h ^= (uint32_t)*p;
+        h *= 16777619u;
+    }
+    return h;
+}
+
+static void remember_raw_path(TtToonRenderer *t, const char *raw_path, uint32_t hash,
+                              int32_t mesh_index) {
+    if (t->raw_path_count == t->raw_path_capacity) {
+        size_t next = t->raw_path_capacity == 0u ? 8u : t->raw_path_capacity * 2u;
+        TtToonRawPathEntry *grown = realloc(t->raw_path_cache, next * sizeof *grown);
+        if (grown == NULL) {
+            return;
+        }
+        t->raw_path_cache = grown;
+        t->raw_path_capacity = next;
+    }
+    size_t len = strlen(raw_path);
+    char *copy = malloc(len + 1u);
+    if (copy == NULL) {
+        return;
+    }
+    memcpy(copy, raw_path, len + 1u);
+    t->raw_path_cache[t->raw_path_count].raw_path = copy;
+    t->raw_path_cache[t->raw_path_count].hash = hash;
+    t->raw_path_cache[t->raw_path_count].mesh_index = mesh_index;
+    t->raw_path_count += 1u;
+}
+
 static ToonMeshLookup get_or_load_mesh(TtToonRenderer *t, const char *raw_path,
                                        uint32_t *out_index, char *err, size_t err_size) {
+    if (raw_path == NULL || raw_path[0] == '\0') {
+        set_err(err, err_size, "mesh component has an empty path");
+        return TOON_MESH_ERROR;
+    }
+    uint32_t raw_hash = hash_cstr(raw_path);
+    for (size_t i = 0; i < t->raw_path_count; ++i) {
+        if (t->raw_path_cache[i].hash == raw_hash &&
+            strcmp(t->raw_path_cache[i].raw_path, raw_path) == 0) {
+            int32_t cached = t->raw_path_cache[i].mesh_index;
+            if (cached < 0) {
+                return TOON_MESH_SKIPPED;
+            }
+            *out_index = (uint32_t)cached;
+            return TOON_MESH_READY;
+        }
+    }
     char *resolved = resolve_mesh_path(t, raw_path);
     if (resolved == NULL) {
         set_err(err, err_size, "mesh component has an empty path");
@@ -1521,29 +1816,39 @@ static ToonMeshLookup get_or_load_mesh(TtToonRenderer *t, const char *raw_path,
         if (strcmp(t->mesh_cache[i].path, resolved) == 0) {
             free(resolved);
             *out_index = (uint32_t)i;
+            remember_raw_path(t, raw_path, raw_hash, (int32_t)i);
             return TOON_MESH_READY;
         }
     }
     if (mesh_failed_before(t, resolved)) {
         free(resolved);
+        remember_raw_path(t, raw_path, raw_hash, -1);
         return TOON_MESH_SKIPPED;
     }
     ToonMeshLookup result = load_mesh_into_cache(t, resolved, out_index, err, err_size);
-    if (result == TOON_MESH_ERROR && t->skip_failed_meshes) {
+    if (result == TOON_MESH_READY) {
+        remember_raw_path(t, raw_path, raw_hash, (int32_t)*out_index);
+    } else if (result == TOON_MESH_ERROR && t->skip_failed_meshes) {
         fprintf(stderr, "%s\n", err);
         remember_failed_mesh(t, resolved);
+        remember_raw_path(t, raw_path, raw_hash, -1);
         return TOON_MESH_SKIPPED;
     }
     free(resolved);
     return result;
 }
 
-static void transform_of(TtWorld *world, TtComponentId transform_id, TtEntity entity,
-                         TtTransform *out) {
+static const TtTransform *transform_of(TtWorld *world, TtComponentId transform_id,
+                                       TtEntity entity) {
+    static const TtTransform identity = {
+        {0.0f, 0.0f, 0.0f},
+        {0.0f, 0.0f, 0.0f, 1.0f},
+        {1.0f, 1.0f, 1.0f},
+    };
     const TtTransform *tr =
         transform_id != TT_COMPONENT_INVALID ? tt_component_get(world, entity, transform_id)
                                              : NULL;
-    *out = tr != NULL ? *tr : tt_transform_identity();
+    return tr != NULL ? tr : &identity;
 }
 
 static void quat_to_mat4(const float xyzw[4], mat4 out) {
@@ -1574,50 +1879,92 @@ static bool is_mirrored(const TtTransform *tr) {
     return tr->scale[0] * tr->scale[1] * tr->scale[2] < 0.0f;
 }
 
-static bool build_model_normal(const TtTransform *tr, mat4 out_model, mat4 out_normal) {
+static bool build_model_normal(const TtTransform *tr, float out_model[16], float out_normal[16]) {
     const float *s = tr->scale;
-    if (s[0] == 0.0f || s[1] == 0.0f || s[2] == 0.0f || !isfinite(s[0]) || !isfinite(s[1]) ||
-        !isfinite(s[2])) {
+    float sx = s[0];
+    float sy = s[1];
+    float sz = s[2];
+    if (sx == 0.0f || sy == 0.0f || sz == 0.0f || !isfinite(sx) || !isfinite(sy) ||
+        !isfinite(sz)) {
         return false;
     }
+    float inv_sx = 1.0f / sx;
+    float inv_sy = 1.0f / sy;
+    float inv_sz = 1.0f / sz;
+    const float *q = tr->rotation_xyzw;
+    if (q[0] == 0.0f && q[1] == 0.0f && q[2] == 0.0f && q[3] != 0.0f) {
+        memset(out_model, 0, 16u * sizeof(float));
+        out_model[0] = sx;
+        out_model[5] = sy;
+        out_model[10] = sz;
+        out_model[12] = tr->position[0];
+        out_model[13] = tr->position[1];
+        out_model[14] = tr->position[2];
+        out_model[15] = 1.0f;
+        memset(out_normal, 0, 16u * sizeof(float));
+        out_normal[0] = inv_sx;
+        out_normal[5] = inv_sy;
+        out_normal[10] = inv_sz;
+        out_normal[15] = 1.0f;
+        return true;
+    }
     mat4 rot;
-    quat_to_mat4(tr->rotation_xyzw, rot);
-    vec3 pos = {tr->position[0], tr->position[1], tr->position[2]};
-    vec3 scale = {s[0], s[1], s[2]};
-    vec3 inv_scale = {1.0f / s[0], 1.0f / s[1], 1.0f / s[2]};
-    glm_translate_make(out_model, pos);
-    glm_mat4_mul(out_model, rot, out_model);
-    glm_scale(out_model, scale);
-    glm_mat4_copy(rot, out_normal);
-    glm_scale(out_normal, inv_scale);
+    quat_to_mat4(q, rot);
+    out_model[0] = rot[0][0] * sx;
+    out_model[1] = rot[0][1] * sx;
+    out_model[2] = rot[0][2] * sx;
+    out_model[3] = 0.0f;
+    out_model[4] = rot[1][0] * sy;
+    out_model[5] = rot[1][1] * sy;
+    out_model[6] = rot[1][2] * sy;
+    out_model[7] = 0.0f;
+    out_model[8] = rot[2][0] * sz;
+    out_model[9] = rot[2][1] * sz;
+    out_model[10] = rot[2][2] * sz;
+    out_model[11] = 0.0f;
+    out_model[12] = tr->position[0];
+    out_model[13] = tr->position[1];
+    out_model[14] = tr->position[2];
+    out_model[15] = 1.0f;
+
+    out_normal[0] = rot[0][0] * inv_sx;
+    out_normal[1] = rot[0][1] * inv_sx;
+    out_normal[2] = rot[0][2] * inv_sx;
+    out_normal[3] = 0.0f;
+    out_normal[4] = rot[1][0] * inv_sy;
+    out_normal[5] = rot[1][1] * inv_sy;
+    out_normal[6] = rot[1][2] * inv_sy;
+    out_normal[7] = 0.0f;
+    out_normal[8] = rot[2][0] * inv_sz;
+    out_normal[9] = rot[2][1] * inv_sz;
+    out_normal[10] = rot[2][2] * inv_sz;
+    out_normal[11] = 0.0f;
+    out_normal[12] = 0.0f;
+    out_normal[13] = 0.0f;
+    out_normal[14] = 0.0f;
+    out_normal[15] = 1.0f;
     return true;
 }
 
-static void transform_aabb(mat4 model, const float lmin[3], const float lmax[3], float wmin[3],
-                           float wmax[3]) {
-    wmin[0] = 1e30f;
-    wmin[1] = 1e30f;
-    wmin[2] = 1e30f;
-    wmax[0] = -1e30f;
-    wmax[1] = -1e30f;
-    wmax[2] = -1e30f;
-    for (int i = 0; i < 8; ++i) {
-        vec4 c = {
-            (i & 1) ? lmax[0] : lmin[0],
-            (i & 2) ? lmax[1] : lmin[1],
-            (i & 4) ? lmax[2] : lmin[2],
-            1.0f,
-        };
-        vec4 w;
-        glm_mat4_mulv(model, c, w);
-        for (int k = 0; k < 3; ++k) {
-            if (w[k] < wmin[k]) {
-                wmin[k] = w[k];
-            }
-            if (w[k] > wmax[k]) {
-                wmax[k] = w[k];
+static void transform_aabb(const float model[16], const float lmin[3], const float lmax[3],
+                           float wmin[3], float wmax[3]) {
+    for (int r = 0; r < 3; ++r) {
+        float mn = model[12 + r];
+        float mx = mn;
+        for (int c = 0; c < 3; ++c) {
+            float m = model[c * 4 + r];
+            float a = m * lmin[c];
+            float b = m * lmax[c];
+            if (a < b) {
+                mn += a;
+                mx += b;
+            } else {
+                mn += b;
+                mx += a;
             }
         }
+        wmin[r] = mn;
+        wmax[r] = mx;
     }
 }
 
@@ -1671,30 +2018,120 @@ static void compute_light_view_proj(const float light_dir[3], bool has_casters,
     memcpy(out, lvp, 16u * sizeof(float));
 }
 
-static WGPUColor toon_clear_color(const TtToonRenderer *t) {
-    const float *bg = t->style.background;
-    WGPUColor color = {clamp01(bg[0]), clamp01(bg[1]), clamp01(bg[2]), 1.0};
-    if (!t->shader_encodes_srgb) {
-        color.r = srgb_to_linear(bg[0]);
-        color.g = srgb_to_linear(bg[1]);
-        color.b = srgb_to_linear(bg[2]);
+static bool ensure_draw_items_capacity(TtToonRenderer *t, uint32_t needed) {
+    if (needed <= t->draw_items_capacity) {
+        return true;
     }
-    return color;
+    uint32_t next = t->draw_items_capacity == 0u ? TOON_MIN_OBJECTS : t->draw_items_capacity;
+    while (next < needed) {
+        next *= 2u;
+    }
+    TtToonDrawItem *grown = realloc(t->draw_items, (size_t)next * sizeof *grown);
+    if (grown == NULL) {
+        return false;
+    }
+    t->draw_items = grown;
+    t->draw_items_capacity = next;
+    return true;
 }
 
-static bool push_draw_item(ToonDrawItem **items, uint32_t *count, uint32_t *cap,
-                           const ToonDrawItem *item) {
-    if (*count == *cap) {
-        uint32_t next = *cap == 0u ? TOON_MIN_OBJECTS : (*cap * 2u);
-        ToonDrawItem *grown = realloc(*items, (size_t)next * sizeof *grown);
-        if (grown == NULL) {
-            return false;
-        }
-        *items = grown;
-        *cap = next;
+static bool ensure_sort_keys_capacity(TtToonRenderer *t, uint32_t needed) {
+    if (needed <= t->sort_keys_capacity) {
+        return true;
     }
-    (*items)[(*count)++] = *item;
+    uint32_t next = t->sort_keys_capacity == 0u ? TOON_MIN_OBJECTS : t->sort_keys_capacity;
+    while (next < needed) {
+        next *= 2u;
+    }
+    uint64_t *a = realloc(t->sort_keys_a, (size_t)next * sizeof *a);
+    if (a == NULL) {
+        return false;
+    }
+    t->sort_keys_a = a;
+    uint64_t *b = realloc(t->sort_keys_b, (size_t)next * sizeof *b);
+    if (b == NULL) {
+        return false;
+    }
+    t->sort_keys_b = b;
+    t->sort_keys_capacity = next;
     return true;
+}
+
+static uint64_t *sort_draw_items(TtToonRenderer *t, uint32_t item_count, uint32_t diff_mask) {
+    uint64_t *src = t->sort_keys_a;
+    uint64_t *dst = t->sort_keys_b;
+    for (uint32_t i = 0; i < item_count; ++i) {
+        src[i] = ((uint64_t)t->draw_items[i].sort_key << 32u) | (uint64_t)i;
+    }
+    if (item_count <= 32u) {
+        for (uint32_t i = 1u; i < item_count; ++i) {
+            uint64_t v = src[i];
+            uint32_t j = i;
+            while (j > 0u && src[j - 1u] > v) {
+                src[j] = src[j - 1u];
+                j -= 1u;
+            }
+            src[j] = v;
+        }
+        return src;
+    }
+    for (uint32_t shift = 0u; shift < 32u; shift += 8u) {
+        if (((diff_mask >> shift) & 0xFFu) == 0u) {
+            continue;
+        }
+        uint32_t counts[256];
+        memset(counts, 0, sizeof counts);
+        for (uint32_t i = 0; i < item_count; ++i) {
+            uint32_t bucket = (uint32_t)((src[i] >> (32u + shift)) & 0xFFu);
+            counts[bucket] += 1u;
+        }
+        uint32_t sum = 0u;
+        for (uint32_t b = 0; b < 256u; ++b) {
+            uint32_t c = counts[b];
+            counts[b] = sum;
+            sum += c;
+        }
+        for (uint32_t i = 0; i < item_count; ++i) {
+            uint32_t bucket = (uint32_t)((src[i] >> (32u + shift)) & 0xFFu);
+            dst[counts[bucket]++] = src[i];
+        }
+        uint64_t *tmp = src;
+        src = dst;
+        dst = tmp;
+    }
+    return src;
+}
+
+static uint32_t make_draw_sort_key(uint8_t pipeline_kind, bool is_mesh, uint32_t mesh_index,
+                                   uint32_t mat_key) {
+    return ((uint32_t)pipeline_kind << 30u) | ((uint32_t)(is_mesh ? 1u : 0u) << 29u) |
+           ((mesh_index & 0x1FFFu) << 16u) | (mat_key & 0xFFFFu);
+}
+
+static bool ensure_entity_draws_capacity(TtToonRenderer *t, uint32_t needed) {
+    if (needed <= t->entity_draws_capacity) {
+        return true;
+    }
+    uint32_t next = t->entity_draws_capacity == 0u ? TOON_MIN_OBJECTS : t->entity_draws_capacity;
+    while (next < needed) {
+        next *= 2u;
+    }
+    TtToonEntityDraw *grown = realloc(t->entity_draws, (size_t)next * sizeof *grown);
+    if (grown == NULL) {
+        return false;
+    }
+    t->entity_draws = grown;
+    t->entity_draws_capacity = next;
+    return true;
+}
+
+static const float *resolve_palette_linear(const TtToonRenderer *t, const char *name) {
+    for (size_t i = 0; i < t->style.palette_count && i < TT_STYLE_MAX_PALETTE; ++i) {
+        if (strcmp(t->style.palette[i].name, name) == 0) {
+            return t->style_cache.palette_linear[i];
+        }
+    }
+    return NULL;
 }
 
 bool tt_toon_renderer_encode(TtToonRenderer *t, WGPUCommandEncoder encoder,
@@ -1706,47 +2143,81 @@ bool tt_toon_renderer_encode(TtToonRenderer *t, WGPUCommandEncoder encoder,
     TtComponentId shape_id = tt_component_find(world, TT_SHAPE_COMPONENT);
     TtComponentId mesh_id = tt_component_find(world, TT_MESH_COMPONENT);
 
-    ToonDrawItem *items = NULL;
+    bool style_use_map =
+        (t->style.shadow.mode == TT_SHADOW_MAP || t->style.shadow.mode == TT_SHADOW_BOTH) &&
+        t->style.shadow.map_strength > 0.0f;
+    bool style_use_blob =
+        (t->style.shadow.mode == TT_SHADOW_BLOB || t->style.shadow.mode == TT_SHADOW_BOTH) &&
+        t->style.shadow.blob_strength > 0.0f;
+    bool need_caster_bounds = style_use_map || style_use_blob;
+
     uint32_t item_count = 0u;
-    uint32_t item_cap = 0u;
+    uint32_t entity_draw_count = 0u;
     uint32_t blob_count = 0u;
     float blobs[TOON_MAX_BLOBS][4];
     bool has_casters = false;
+    bool has_outlines = false;
+    bool has_mirrored_outlines = false;
+    bool needs_sort = false;
+    uint32_t prev_sort_key = 0u;
+    uint32_t first_sort_key = 0u;
+    uint32_t sort_diff_mask = 0u;
     float caster_min[3] = {1e30f, 1e30f, 1e30f};
     float caster_max[3] = {-1e30f, -1e30f, -1e30f};
     uint32_t entity_drawn = 0u;
 
     if (shape_id != TT_COMPONENT_INVALID) {
+        uint32_t shape_count = tt_component_instance_count(world, shape_id);
+        if (shape_count > 0u) {
+            if (!ensure_object_capacity(t, shape_count, err, err_size)) {
+                return false;
+            }
+            if (!ensure_draw_items_capacity(t, shape_count) ||
+                !ensure_entity_draws_capacity(t, shape_count)) {
+                set_err(err, err_size, "out of memory collecting draw items");
+                return false;
+            }
+        }
         TtQuery q = tt_query_begin(world, &shape_id, 1u);
         while (tt_query_next(&q)) {
             const TtShape *shape = tt_query_term(&q, 0u);
-            TtTransform tr;
-            transform_of(world, transform_id, q.entity, &tr);
-            mat4 model;
-            mat4 normal;
-            if (!build_model_normal(&tr, model, normal)) {
+            const TtTransform *tr = transform_of(world, transform_id, q.entity);
+            if (!ensure_object_capacity(t, item_count + 1u, err, err_size)) {
+                return false;
+            }
+            if (!ensure_draw_items_capacity(t, item_count + 1u) ||
+                !ensure_entity_draws_capacity(t, entity_draw_count + 1u)) {
+                set_err(err, err_size, "out of memory collecting draw items");
+                return false;
+            }
+            ToonObjectUniforms *obj =
+                (ToonObjectUniforms *)(void *)(t->object_staging +
+                                               (size_t)item_count * t->object_stride);
+            if (!build_model_normal(tr, obj->model, obj->normal)) {
                 continue;
             }
             TtShapeKind kind = tt_shape_kind(shape);
             bool is_plane = kind == TT_SHAPE_PLANE;
             bool cast_shadow = !is_plane;
             int32_t self_blob = -1;
-            if (cast_shadow) {
+            if (cast_shadow && need_caster_bounds) {
                 static const float lmin[3] = {-0.5f, -0.5f, -0.5f};
                 static const float lmax[3] = {0.5f, 0.5f, 0.5f};
                 float wmin[3];
                 float wmax[3];
-                transform_aabb(model, lmin, lmax, wmin, wmax);
-                for (int k = 0; k < 3; ++k) {
-                    if (wmin[k] < caster_min[k]) {
-                        caster_min[k] = wmin[k];
+                transform_aabb(obj->model, lmin, lmax, wmin, wmax);
+                if (style_use_map) {
+                    for (int k = 0; k < 3; ++k) {
+                        if (wmin[k] < caster_min[k]) {
+                            caster_min[k] = wmin[k];
+                        }
+                        if (wmax[k] > caster_max[k]) {
+                            caster_max[k] = wmax[k];
+                        }
                     }
-                    if (wmax[k] > caster_max[k]) {
-                        caster_max[k] = wmax[k];
-                    }
+                    has_casters = true;
                 }
-                has_casters = true;
-                if (blob_count < TOON_MAX_BLOBS) {
+                if (style_use_blob && blob_count < TOON_MAX_BLOBS) {
                     float dx = wmax[0] - wmin[0];
                     float dz = wmax[2] - wmin[2];
                     float rad = 0.55f * (dx > dz ? dx : dz) * t->style.shadow.blob_radius_scale;
@@ -1758,60 +2229,79 @@ bool tt_toon_renderer_encode(TtToonRenderer *t, WGPUCommandEncoder encoder,
                     blob_count += 1u;
                 }
             }
-            if (!ensure_object_capacity(t, item_count + 1u, err, err_size)) {
-                free(items);
-                return false;
-            }
-            ToonObjectUniforms obj;
-            memset(&obj, 0, sizeof obj);
-            memcpy(obj.model, model, sizeof obj.model);
-            memcpy(obj.normal, normal, sizeof obj.normal);
-            for (int k = 0; k < 3; ++k) {
-                obj.color[k] = srgb_to_linear(shape->color[k]);
-            }
-            obj.color[3] = 1.0f;
-            obj.flags[0] = 1.0f;
-            obj.flags[1] = is_plane ? 0.0f : 1.0f;
-            obj.flags[2] = (float)self_blob;
-            obj.flags[3] = 1.0f;
-            memcpy(t->object_staging + (size_t)item_count * t->object_stride, &obj, sizeof obj);
+            obj->color[0] = srgb_to_linear(shape->color[0]);
+            obj->color[1] = srgb_to_linear(shape->color[1]);
+            obj->color[2] = srgb_to_linear(shape->color[2]);
+            obj->color[3] = 1.0f;
+            obj->flags[0] = 1.0f;
+            obj->flags[1] = is_plane ? 0.0f : 1.0f;
+            obj->flags[2] = (float)self_blob;
+            obj->flags[3] = 1.0f;
 
-            ToonDrawItem item;
-            memset(&item, 0, sizeof item);
-            item.uniform_index = item_count;
-            item.is_builtin = true;
-            item.builtin_kind = (uint32_t)kind;
-            item.cast_shadow = cast_shadow;
-            item.outline = !is_plane;
-            item.double_sided = is_plane;
-            item.mirrored = is_mirrored(&tr);
-            if (!push_draw_item(&items, &item_count, &item_cap, &item)) {
-                free(items);
-                set_err(err, err_size, "out of memory collecting draw items");
-                return false;
+            bool mirrored = is_mirrored(tr);
+            bool outline = !is_plane;
+            uint8_t pl_kind = is_plane ? 1u : (mirrored ? 2u : 0u);
+            uint32_t sk = make_draw_sort_key(pl_kind, false, 0u, 0u);
+            if (item_count == 0u) {
+                first_sort_key = sk;
+            } else {
+                if (sk < prev_sort_key) {
+                    needs_sort = true;
+                }
+                sort_diff_mask |= sk ^ first_sort_key;
             }
+            prev_sort_key = sk;
+            TtToonDrawItem *item = &t->draw_items[item_count];
+            item->uniform_index = item_count;
+            item->sort_key = sk;
+            item->mesh_index = 0u;
+            item->primitive_index = 0u;
+            item->builtin_kind = (uint8_t)kind;
+            item->pipeline_kind = pl_kind;
+            item->is_builtin = true;
+            if (cast_shadow || outline) {
+                TtToonEntityDraw *ed = &t->entity_draws[entity_draw_count++];
+                ed->uniform_index = item_count;
+                ed->mesh_index = 0u;
+                ed->builtin_kind = (uint8_t)kind;
+                ed->is_builtin = true;
+                ed->cast_shadow = cast_shadow;
+                ed->outline = outline;
+                ed->mirrored = mirrored;
+                if (outline) {
+                    has_outlines = true;
+                    if (mirrored) {
+                        has_mirrored_outlines = true;
+                    }
+                }
+            }
+            item_count += 1u;
             entity_drawn += 1u;
         }
     }
 
     if (mesh_id != TT_COMPONENT_INVALID) {
+        uint32_t mesh_comp_count = tt_component_instance_count(world, mesh_id);
+        if (mesh_comp_count > 0u &&
+            !ensure_entity_draws_capacity(t, entity_draw_count + mesh_comp_count)) {
+            set_err(err, err_size, "out of memory collecting mesh draw items");
+            return false;
+        }
         TtQuery q = tt_query_begin(world, &mesh_id, 1u);
         while (tt_query_next(&q)) {
             const TtMeshComp *mc = tt_query_term(&q, 0u);
             if (mc->path[0] == '\0') {
                 continue;
             }
-            TtTransform tr;
-            transform_of(world, transform_id, q.entity, &tr);
-            mat4 model;
-            mat4 normal;
-            if (!build_model_normal(&tr, model, normal)) {
+            const TtTransform *tr = transform_of(world, transform_id, q.entity);
+            float model[16];
+            float normal[16];
+            if (!build_model_normal(tr, model, normal)) {
                 continue;
             }
             uint32_t mesh_index = 0u;
             ToonMeshLookup lookup = get_or_load_mesh(t, mc->path, &mesh_index, err, err_size);
             if (lookup == TOON_MESH_ERROR) {
-                free(items);
                 return false;
             }
             if (lookup == TOON_MESH_SKIPPED) {
@@ -1819,20 +2309,22 @@ bool tt_toon_renderer_encode(TtToonRenderer *t, WGPUCommandEncoder encoder,
             }
             const TtToonGpuMesh *gpu_mesh = &t->mesh_cache[mesh_index];
             int32_t self_blob = -1;
-            if (mc->cast_shadow) {
+            if (mc->cast_shadow && need_caster_bounds) {
                 float wmin[3];
                 float wmax[3];
                 transform_aabb(model, gpu_mesh->bounds_min, gpu_mesh->bounds_max, wmin, wmax);
-                for (int k = 0; k < 3; ++k) {
-                    if (wmin[k] < caster_min[k]) {
-                        caster_min[k] = wmin[k];
+                if (style_use_map) {
+                    for (int k = 0; k < 3; ++k) {
+                        if (wmin[k] < caster_min[k]) {
+                            caster_min[k] = wmin[k];
+                        }
+                        if (wmax[k] > caster_max[k]) {
+                            caster_max[k] = wmax[k];
+                        }
                     }
-                    if (wmax[k] > caster_max[k]) {
-                        caster_max[k] = wmax[k];
-                    }
+                    has_casters = true;
                 }
-                has_casters = true;
-                if (blob_count < TOON_MAX_BLOBS) {
+                if (style_use_blob && blob_count < TOON_MAX_BLOBS) {
                     float dx = wmax[0] - wmin[0];
                     float dz = wmax[2] - wmin[2];
                     float rad = 0.55f * (dx > dz ? dx : dz) * t->style.shadow.blob_radius_scale;
@@ -1851,100 +2343,148 @@ bool tt_toon_renderer_encode(TtToonRenderer *t, WGPUCommandEncoder encoder,
                 srgb_to_linear(mc->color[2]),
             };
             if (mc->palette_color[0] != '\0') {
-                float pal_srgb[3];
-                if (tt_style_resolve_palette(&t->style, mc->palette_color, pal_srgb)) {
-                    tint_lin[0] *= srgb_to_linear(pal_srgb[0]);
-                    tint_lin[1] *= srgb_to_linear(pal_srgb[1]);
-                    tint_lin[2] *= srgb_to_linear(pal_srgb[2]);
+                const float *pal_lin = resolve_palette_linear(t, mc->palette_color);
+                if (pal_lin != NULL) {
+                    tint_lin[0] *= pal_lin[0];
+                    tint_lin[1] *= pal_lin[1];
+                    tint_lin[2] *= pal_lin[2];
                 }
             }
 
-            for (uint32_t p = 0; p < gpu_mesh->primitive_count; ++p) {
-                const TtToonGpuPrimitive *gp = &gpu_mesh->primitives[p];
-                if (gp->index_count == 0u || gp->vertex_buffer == NULL ||
-                    gp->index_buffer == NULL) {
-                    continue;
-                }
-                if (!ensure_object_capacity(t, item_count + 1u, err, err_size)) {
-                    free(items);
+            if (gpu_mesh->primitive_count > 0u) {
+                uint32_t needed = item_count + gpu_mesh->primitive_count;
+                if (!ensure_object_capacity(t, needed, err, err_size)) {
                     return false;
                 }
-                ToonObjectUniforms obj;
-                memset(&obj, 0, sizeof obj);
-                memcpy(obj.model, model, sizeof obj.model);
-                memcpy(obj.normal, normal, sizeof obj.normal);
-                obj.color[0] = tint_lin[0] * gp->base_color_factor[0];
-                obj.color[1] = tint_lin[1] * gp->base_color_factor[1];
-                obj.color[2] = tint_lin[2] * gp->base_color_factor[2];
-                obj.color[3] = gp->base_color_factor[3];
-                obj.flags[0] = mc->receive_shadow ? 1.0f : 0.0f;
-                obj.flags[1] = mc->outline ? 1.0f : 0.0f;
-                obj.flags[2] = (float)self_blob;
-                obj.flags[3] = 1.0f;
-                memcpy(t->object_staging + (size_t)item_count * t->object_stride, &obj,
-                       sizeof obj);
-
-                ToonDrawItem item;
-                memset(&item, 0, sizeof item);
-                item.uniform_index = item_count;
-                item.is_builtin = false;
-                item.mesh_index = mesh_index;
-                item.primitive_index = p;
-                item.cast_shadow = mc->cast_shadow;
-                item.outline = mc->outline;
-                item.double_sided = gp->double_sided;
-                item.mirrored = is_mirrored(&tr);
-                if (!push_draw_item(&items, &item_count, &item_cap, &item)) {
-                    free(items);
+                if (!ensure_draw_items_capacity(t, needed)) {
                     set_err(err, err_size, "out of memory collecting mesh draw items");
                     return false;
+                }
+            }
+            bool mirrored = is_mirrored(tr);
+            if (gpu_mesh->vertex_buffer == NULL || gpu_mesh->index_buffer == NULL ||
+                gpu_mesh->total_index_count == 0u) {
+                entity_drawn += 1u;
+                continue;
+            }
+            uint32_t first_uniform_index = item_count;
+            float f_recv = mc->receive_shadow ? 1.0f : 0.0f;
+            float f_out = mc->outline ? 1.0f : 0.0f;
+            float f_blob = (float)self_blob;
+            for (uint32_t p = 0; p < gpu_mesh->primitive_count; ++p) {
+                const TtToonGpuPrimitive *gp = &gpu_mesh->primitives[p];
+                if (gp->index_count == 0u) {
+                    continue;
+                }
+                ToonObjectUniforms *obj =
+                    (ToonObjectUniforms *)(void *)(t->object_staging +
+                                                   (size_t)item_count * t->object_stride);
+                memcpy(obj->model, model, sizeof obj->model);
+                memcpy(obj->normal, normal, sizeof obj->normal);
+                obj->color[0] = tint_lin[0] * gp->base_color_factor[0];
+                obj->color[1] = tint_lin[1] * gp->base_color_factor[1];
+                obj->color[2] = tint_lin[2] * gp->base_color_factor[2];
+                obj->color[3] = gp->base_color_factor[3];
+                obj->flags[0] = f_recv;
+                obj->flags[1] = f_out;
+                obj->flags[2] = f_blob;
+                obj->flags[3] = 1.0f;
+
+                uint8_t pl_kind = gp->double_sided ? 1u : (mirrored ? 2u : 0u);
+                uint32_t mat_key =
+                    (gp->base_color_texture >= 0 &&
+                     (uint32_t)gp->base_color_texture < gpu_mesh->texture_count &&
+                     gpu_mesh->textures[gp->base_color_texture].bind_group != NULL)
+                        ? ((uint32_t)gp->base_color_texture + 1u)
+                        : 0u;
+                uint32_t sk = make_draw_sort_key(pl_kind, true, mesh_index, mat_key);
+                if (item_count == 0u) {
+                    first_sort_key = sk;
+                } else {
+                    if (sk < prev_sort_key) {
+                        needs_sort = true;
+                    }
+                    sort_diff_mask |= sk ^ first_sort_key;
+                }
+                prev_sort_key = sk;
+                TtToonDrawItem *item = &t->draw_items[item_count];
+                item->uniform_index = item_count;
+                item->sort_key = sk;
+                item->mesh_index = mesh_index;
+                item->primitive_index = p;
+                item->builtin_kind = 0u;
+                item->pipeline_kind = pl_kind;
+                item->is_builtin = false;
+                item_count += 1u;
+            }
+            if (item_count > first_uniform_index && (mc->cast_shadow || mc->outline)) {
+                if (!ensure_entity_draws_capacity(t, entity_draw_count + 1u)) {
+                    set_err(err, err_size, "out of memory collecting mesh draw items");
+                    return false;
+                }
+                TtToonEntityDraw *ed = &t->entity_draws[entity_draw_count++];
+                ed->uniform_index = first_uniform_index;
+                ed->mesh_index = mesh_index;
+                ed->builtin_kind = 0u;
+                ed->is_builtin = false;
+                ed->cast_shadow = mc->cast_shadow;
+                ed->outline = mc->outline;
+                ed->mirrored = mirrored;
+                if (mc->outline) {
+                    has_outlines = true;
+                    if (mirrored) {
+                        has_mirrored_outlines = true;
+                    }
                 }
             }
             entity_drawn += 1u;
         }
     }
 
+    const TtToonDrawItem *items = t->draw_items;
+    const TtToonEntityDraw *edraws = t->entity_draws;
+    uint64_t *sorted_order = NULL;
+    if (needs_sort && item_count > 1u) {
+        if (!ensure_sort_keys_capacity(t, item_count)) {
+            set_err(err, err_size, "out of memory sorting draw items");
+            return false;
+        }
+        sorted_order = sort_draw_items(t, item_count, sort_diff_mask);
+    }
+    const TtToonStyleCache *sc = &t->style_cache;
+    bool use_map = style_use_map && has_casters;
+    bool use_blob = style_use_blob && blob_count > 0u;
+
     ToonFrameUniforms frame;
-    memset(&frame, 0, sizeof frame);
+    size_t frame_header_bytes = offsetof(ToonFrameUniforms, blobs);
+    memset(&frame, 0, frame_header_bytes);
     compute_view_proj(eye, lens, (float)width / (float)height, frame.view_proj);
-    compute_light_view_proj(t->style.light.direction, has_casters, caster_min, caster_max,
-                            frame.light_view_proj);
+    if (use_map) {
+        compute_light_view_proj(t->style.light.direction, has_casters, caster_min, caster_max,
+                                frame.light_view_proj);
+    } else {
+        frame.light_view_proj[0] = 1.0f;
+        frame.light_view_proj[5] = 1.0f;
+        frame.light_view_proj[10] = 1.0f;
+        frame.light_view_proj[15] = 1.0f;
+    }
     frame.camera_pos[0] = eye->position[0];
     frame.camera_pos[1] = eye->position[1];
     frame.camera_pos[2] = eye->position[2];
     frame.camera_pos[3] = 1.0f;
 
-    float ldx = t->style.light.direction[0];
-    float ldy = t->style.light.direction[1];
-    float ldz = t->style.light.direction[2];
-    float llen = sqrtf(ldx * ldx + ldy * ldy + ldz * ldz);
-    if (llen > 1e-6f) {
-        frame.light_dir[0] = ldx / llen;
-        frame.light_dir[1] = ldy / llen;
-        frame.light_dir[2] = ldz / llen;
-    } else {
-        frame.light_dir[0] = -0.45f;
-        frame.light_dir[1] = 0.80f;
-        frame.light_dir[2] = 0.40f;
-    }
-    for (int k = 0; k < 3; ++k) {
-        frame.light_color[k] = srgb_to_linear(t->style.light.color[k]);
-        frame.ambient_color[k] = srgb_to_linear(t->style.light.ambient[k]);
-        frame.shadow_tint[k] = srgb_to_linear(t->style.light.shadow_tint[k]);
-        frame.rim_color[k] = srgb_to_linear(t->style.rim.color[k]);
-        frame.outline_color[k] = srgb_to_linear(t->style.outline.color[k]);
-    }
-    frame.rim_color[3] = t->style.rim.strength > 0.0f ? t->style.rim.strength : 0.0f;
-    frame.outline_color[3] = t->style.outline.width > 0.0f ? t->style.outline.width : 0.0f;
+    memcpy(frame.light_dir, sc->light_dir, 3u * sizeof(float));
+    memcpy(frame.light_color, sc->light_color, 3u * sizeof(float));
+    memcpy(frame.ambient_color, sc->ambient_color, 3u * sizeof(float));
+    memcpy(frame.shadow_tint, sc->shadow_tint, 3u * sizeof(float));
+    memcpy(frame.rim_color, sc->rim_color, 4u * sizeof(float));
+    memcpy(frame.outline_color, sc->outline_color, 4u * sizeof(float));
 
     frame.params[0] = t->shader_encodes_srgb ? 1.0f : 0.0f;
     frame.params[1] = t->style.rim.power > 0.1f ? t->style.rim.power : 3.0f;
     frame.params[2] = (float)(t->ramp_width >= 2u ? t->ramp_width : 2u);
     frame.params[3] = t->ramp_filter == TT_RAMP_LINEAR ? 1.0f : 0.0f;
 
-    bool use_map = t->style.shadow.mode == TT_SHADOW_MAP || t->style.shadow.mode == TT_SHADOW_BOTH;
-    bool use_blob =
-        t->style.shadow.mode == TT_SHADOW_BLOB || t->style.shadow.mode == TT_SHADOW_BOTH;
     frame.shadow_params[0] = clamp01(t->style.shadow.map_strength);
     frame.shadow_params[1] = t->style.shadow.map_bias >= 0.0f ? t->style.shadow.map_bias : 0.002f;
     frame.shadow_params[2] = t->shadow_resolution > 0u ? (1.0f / (float)t->shadow_resolution) : 0.001f;
@@ -1955,21 +2495,41 @@ bool tt_toon_renderer_encode(TtToonRenderer *t, WGPUCommandEncoder encoder,
     frame.blob_params[2] = use_blob ? 1.0f : 0.0f;
     frame.blob_params[3] = 0.0f;
 
-    frame.blob_count[0] = blob_count;
-    if (blob_count > 0u) {
-        memcpy(frame.blobs, blobs, (size_t)blob_count * sizeof blobs[0]);
+    frame.blob_count[0] = use_blob ? blob_count : 0u;
+    size_t frame_upload_bytes = frame_header_bytes;
+    if (use_blob && blob_count > 0u) {
+        size_t blob_bytes = (size_t)blob_count * sizeof blobs[0];
+        memcpy(frame.blobs, blobs, blob_bytes);
+        frame_upload_bytes += blob_bytes;
     }
 
-    wgpuQueueWriteBuffer(t->queue, t->frame_buffer, 0u, &frame, sizeof frame);
+    if (!t->has_last_frame || t->last_frame_size != frame_upload_bytes ||
+        memcmp(t->last_frame_bytes, &frame, frame_upload_bytes) != 0) {
+        wgpuQueueWriteBuffer(t->queue, t->frame_buffer, 0u, &frame, frame_upload_bytes);
+        memcpy(t->last_frame_bytes, &frame, frame_upload_bytes);
+        t->last_frame_size = frame_upload_bytes;
+        t->has_last_frame = true;
+    }
     if (item_count > 0u) {
-        wgpuQueueWriteBuffer(t->queue, t->object_buffer, 0u, t->object_staging,
-                             (size_t)item_count * t->object_stride);
+        size_t obj_bytes = (size_t)item_count * t->object_stride;
+        if (!t->has_last_objects || t->last_object_count != item_count ||
+            memcmp(t->object_uploaded, t->object_staging, obj_bytes) != 0) {
+            wgpuQueueWriteBuffer(t->queue, t->object_buffer, 0u, t->object_staging, obj_bytes);
+            memcpy(t->object_uploaded, t->object_staging, obj_bytes);
+            t->last_object_count = item_count;
+            t->has_last_objects = true;
+        }
     }
 
     if (use_map) {
-        ToonShadowFrameUniforms sframe;
-        memcpy(sframe.light_view_proj, frame.light_view_proj, sizeof sframe.light_view_proj);
-        wgpuQueueWriteBuffer(t->queue, t->shadow_frame_buffer, 0u, &sframe, sizeof sframe);
+        if (!t->has_last_shadow_vp ||
+            memcmp(t->last_shadow_vp, frame.light_view_proj, sizeof t->last_shadow_vp) != 0) {
+            ToonShadowFrameUniforms sframe;
+            memcpy(sframe.light_view_proj, frame.light_view_proj, sizeof sframe.light_view_proj);
+            wgpuQueueWriteBuffer(t->queue, t->shadow_frame_buffer, 0u, &sframe, sizeof sframe);
+            memcpy(t->last_shadow_vp, frame.light_view_proj, sizeof t->last_shadow_vp);
+            t->has_last_shadow_vp = true;
+        }
 
         WGPURenderPassDepthStencilAttachment sdepth = WGPU_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
         sdepth.view = t->shadow_view;
@@ -1985,28 +2545,44 @@ bool tt_toon_renderer_encode(TtToonRenderer *t, WGPUCommandEncoder encoder,
         WGPURenderPassEncoder spass = wgpuCommandEncoderBeginRenderPass(encoder, &spass_desc);
         wgpuRenderPassEncoderSetPipeline(spass, t->shadow_pipeline);
         wgpuRenderPassEncoderSetBindGroup(spass, 0u, t->shadow_frame_bind_group, 0u, NULL);
-        for (uint32_t i = 0; i < item_count; ++i) {
-            const ToonDrawItem *it = &items[i];
-            if (!it->cast_shadow) {
+        WGPUBuffer cur_vb = NULL;
+        WGPUBuffer cur_ib = NULL;
+        for (uint32_t i = 0; i < entity_draw_count; ++i) {
+            const TtToonEntityDraw *ed = &edraws[i];
+            if (!ed->cast_shadow) {
                 continue;
             }
-            uint32_t offset = it->uniform_index * t->object_stride;
+            uint32_t offset = ed->uniform_index * t->object_stride;
             wgpuRenderPassEncoderSetBindGroup(spass, 1u, t->object_bind_group, 1u, &offset);
-            if (it->is_builtin) {
-                const TtToonBuiltinMesh *bm = &t->builtin_meshes[it->builtin_kind];
-                wgpuRenderPassEncoderSetVertexBuffer(spass, 0u, t->builtin_vb, 0u, WGPU_WHOLE_SIZE);
-                wgpuRenderPassEncoderSetIndexBuffer(spass, t->builtin_ib, WGPUIndexFormat_Uint32,
-                                                    0u, WGPU_WHOLE_SIZE);
+            if (ed->is_builtin) {
+                const TtToonBuiltinMesh *bm = &t->builtin_meshes[ed->builtin_kind];
+                if (cur_vb != t->builtin_vb) {
+                    wgpuRenderPassEncoderSetVertexBuffer(spass, 0u, t->builtin_vb, 0u,
+                                                         WGPU_WHOLE_SIZE);
+                    cur_vb = t->builtin_vb;
+                }
+                if (cur_ib != t->builtin_ib) {
+                    wgpuRenderPassEncoderSetIndexBuffer(spass, t->builtin_ib,
+                                                        WGPUIndexFormat_Uint32, 0u,
+                                                        WGPU_WHOLE_SIZE);
+                    cur_ib = t->builtin_ib;
+                }
                 wgpuRenderPassEncoderDrawIndexed(spass, bm->index_count, 1u, bm->first_index,
                                                  bm->base_vertex, 0u);
             } else {
-                const TtToonGpuPrimitive *gp =
-                    &t->mesh_cache[it->mesh_index].primitives[it->primitive_index];
-                wgpuRenderPassEncoderSetVertexBuffer(spass, 0u, gp->vertex_buffer, 0u,
-                                                     WGPU_WHOLE_SIZE);
-                wgpuRenderPassEncoderSetIndexBuffer(spass, gp->index_buffer, WGPUIndexFormat_Uint32,
-                                                    0u, WGPU_WHOLE_SIZE);
-                wgpuRenderPassEncoderDrawIndexed(spass, gp->index_count, 1u, 0u, 0, 0u);
+                const TtToonGpuMesh *mesh = &t->mesh_cache[ed->mesh_index];
+                if (cur_vb != mesh->vertex_buffer) {
+                    wgpuRenderPassEncoderSetVertexBuffer(spass, 0u, mesh->vertex_buffer, 0u,
+                                                         WGPU_WHOLE_SIZE);
+                    cur_vb = mesh->vertex_buffer;
+                }
+                if (cur_ib != mesh->index_buffer) {
+                    wgpuRenderPassEncoderSetIndexBuffer(spass, mesh->index_buffer,
+                                                        WGPUIndexFormat_Uint32, 0u,
+                                                        WGPU_WHOLE_SIZE);
+                    cur_ib = mesh->index_buffer;
+                }
+                wgpuRenderPassEncoderDrawIndexed(spass, mesh->total_index_count, 1u, 0u, 0, 0u);
             }
         }
         wgpuRenderPassEncoderEnd(spass);
@@ -2017,7 +2593,7 @@ bool tt_toon_renderer_encode(TtToonRenderer *t, WGPUCommandEncoder encoder,
     color.view = color_target;
     color.loadOp = WGPULoadOp_Clear;
     color.storeOp = WGPUStoreOp_Store;
-    color.clearValue = toon_clear_color(t);
+    color.clearValue = sc->clear_color;
 
     WGPURenderPassDepthStencilAttachment depth = WGPU_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
     depth.view = depth_target;
@@ -2034,23 +2610,41 @@ bool tt_toon_renderer_encode(TtToonRenderer *t, WGPUCommandEncoder encoder,
     WGPURenderPassEncoder pass = wgpuCommandEncoderBeginRenderPass(encoder, &pass_desc);
     wgpuRenderPassEncoderSetBindGroup(pass, 0u, t->frame_bind_group, 0u, NULL);
 
+    WGPURenderPipeline pipelines[3] = {
+        t->toon_pipeline,
+        t->toon_double_sided_pipeline,
+        t->toon_mirrored_pipeline,
+    };
+    WGPURenderPipeline cur_pl = NULL;
+    WGPUBindGroup cur_mat = NULL;
+    WGPUBuffer cur_vb = NULL;
+    WGPUBuffer cur_ib = NULL;
+
     for (uint32_t i = 0; i < item_count; ++i) {
-        const ToonDrawItem *it = &items[i];
+        uint32_t idx = sorted_order != NULL ? (uint32_t)sorted_order[i] : i;
+        const TtToonDrawItem *it = &items[idx];
         uint32_t offset = it->uniform_index * t->object_stride;
-        WGPURenderPipeline pipeline = t->toon_pipeline;
-        if (it->double_sided) {
-            pipeline = t->toon_double_sided_pipeline;
-        } else if (it->mirrored) {
-            pipeline = t->toon_mirrored_pipeline;
+        WGPURenderPipeline pipeline = pipelines[it->pipeline_kind];
+        if (cur_pl != pipeline) {
+            wgpuRenderPassEncoderSetPipeline(pass, pipeline);
+            cur_pl = pipeline;
         }
-        wgpuRenderPassEncoderSetPipeline(pass, pipeline);
         wgpuRenderPassEncoderSetBindGroup(pass, 1u, t->object_bind_group, 1u, &offset);
         if (it->is_builtin) {
             const TtToonBuiltinMesh *bm = &t->builtin_meshes[it->builtin_kind];
-            wgpuRenderPassEncoderSetBindGroup(pass, 2u, t->white_material_bind_group, 0u, NULL);
-            wgpuRenderPassEncoderSetVertexBuffer(pass, 0u, t->builtin_vb, 0u, WGPU_WHOLE_SIZE);
-            wgpuRenderPassEncoderSetIndexBuffer(pass, t->builtin_ib, WGPUIndexFormat_Uint32, 0u,
-                                                WGPU_WHOLE_SIZE);
+            if (cur_mat != t->white_material_bind_group) {
+                wgpuRenderPassEncoderSetBindGroup(pass, 2u, t->white_material_bind_group, 0u, NULL);
+                cur_mat = t->white_material_bind_group;
+            }
+            if (cur_vb != t->builtin_vb) {
+                wgpuRenderPassEncoderSetVertexBuffer(pass, 0u, t->builtin_vb, 0u, WGPU_WHOLE_SIZE);
+                cur_vb = t->builtin_vb;
+            }
+            if (cur_ib != t->builtin_ib) {
+                wgpuRenderPassEncoderSetIndexBuffer(pass, t->builtin_ib, WGPUIndexFormat_Uint32, 0u,
+                                                    WGPU_WHOLE_SIZE);
+                cur_ib = t->builtin_ib;
+            }
             wgpuRenderPassEncoderDrawIndexed(pass, bm->index_count, 1u, bm->first_index,
                                              bm->base_vertex, 0u);
         } else {
@@ -2062,46 +2656,82 @@ bool tt_toon_renderer_encode(TtToonRenderer *t, WGPUCommandEncoder encoder,
                 mesh->textures[gp->base_color_texture].bind_group != NULL) {
                 mat_bg = mesh->textures[gp->base_color_texture].bind_group;
             }
-            wgpuRenderPassEncoderSetBindGroup(pass, 2u, mat_bg, 0u, NULL);
-            wgpuRenderPassEncoderSetVertexBuffer(pass, 0u, gp->vertex_buffer, 0u, WGPU_WHOLE_SIZE);
-            wgpuRenderPassEncoderSetIndexBuffer(pass, gp->index_buffer, WGPUIndexFormat_Uint32, 0u,
-                                                WGPU_WHOLE_SIZE);
-            wgpuRenderPassEncoderDrawIndexed(pass, gp->index_count, 1u, 0u, 0, 0u);
+            if (cur_mat != mat_bg) {
+                wgpuRenderPassEncoderSetBindGroup(pass, 2u, mat_bg, 0u, NULL);
+                cur_mat = mat_bg;
+            }
+            if (cur_vb != mesh->vertex_buffer) {
+                wgpuRenderPassEncoderSetVertexBuffer(pass, 0u, mesh->vertex_buffer, 0u,
+                                                     WGPU_WHOLE_SIZE);
+                cur_vb = mesh->vertex_buffer;
+            }
+            if (cur_ib != mesh->index_buffer) {
+                wgpuRenderPassEncoderSetIndexBuffer(pass, mesh->index_buffer,
+                                                    WGPUIndexFormat_Uint32, 0u, WGPU_WHOLE_SIZE);
+                cur_ib = mesh->index_buffer;
+            }
+            wgpuRenderPassEncoderDrawIndexed(pass, gp->index_count, 1u, gp->first_index,
+                                             gp->base_vertex, 0u);
         }
     }
 
-    if (t->style.outline.enabled && t->style.outline.width > 0.0f) {
-        for (uint32_t i = 0; i < item_count; ++i) {
-            const ToonDrawItem *it = &items[i];
-            if (!it->outline) {
-                continue;
-            }
-            wgpuRenderPassEncoderSetPipeline(pass, it->mirrored ? t->outline_mirrored_pipeline
-                                                                : t->outline_pipeline);
-            uint32_t offset = it->uniform_index * t->object_stride;
-            wgpuRenderPassEncoderSetBindGroup(pass, 1u, t->object_bind_group, 1u, &offset);
-            if (it->is_builtin) {
-                const TtToonBuiltinMesh *bm = &t->builtin_meshes[it->builtin_kind];
-                wgpuRenderPassEncoderSetVertexBuffer(pass, 0u, t->builtin_vb, 0u, WGPU_WHOLE_SIZE);
-                wgpuRenderPassEncoderSetIndexBuffer(pass, t->builtin_ib, WGPUIndexFormat_Uint32, 0u,
-                                                    WGPU_WHOLE_SIZE);
-                wgpuRenderPassEncoderDrawIndexed(pass, bm->index_count, 1u, bm->first_index,
-                                                 bm->base_vertex, 0u);
-            } else {
-                const TtToonGpuPrimitive *gp =
-                    &t->mesh_cache[it->mesh_index].primitives[it->primitive_index];
-                wgpuRenderPassEncoderSetVertexBuffer(pass, 0u, gp->vertex_buffer, 0u,
-                                                     WGPU_WHOLE_SIZE);
-                wgpuRenderPassEncoderSetIndexBuffer(pass, gp->index_buffer, WGPUIndexFormat_Uint32,
-                                                    0u, WGPU_WHOLE_SIZE);
-                wgpuRenderPassEncoderDrawIndexed(pass, gp->index_count, 1u, 0u, 0, 0u);
+    if (has_outlines && t->style.outline.enabled && t->style.outline.width > 0.0f) {
+        int outline_passes = has_mirrored_outlines ? 2 : 1;
+        for (int mp = 0; mp < outline_passes; ++mp) {
+            bool want_mirrored = mp != 0;
+            WGPURenderPipeline pipeline =
+                want_mirrored ? t->outline_mirrored_pipeline : t->outline_pipeline;
+            bool bound_this_pl = false;
+            for (uint32_t i = 0; i < entity_draw_count; ++i) {
+                const TtToonEntityDraw *ed = &edraws[i];
+                if (!ed->outline || ed->mirrored != want_mirrored) {
+                    continue;
+                }
+                if (!bound_this_pl) {
+                    if (cur_pl != pipeline) {
+                        wgpuRenderPassEncoderSetPipeline(pass, pipeline);
+                        cur_pl = pipeline;
+                    }
+                    bound_this_pl = true;
+                }
+                uint32_t offset = ed->uniform_index * t->object_stride;
+                wgpuRenderPassEncoderSetBindGroup(pass, 1u, t->object_bind_group, 1u, &offset);
+                if (ed->is_builtin) {
+                    const TtToonBuiltinMesh *bm = &t->builtin_meshes[ed->builtin_kind];
+                    if (cur_vb != t->builtin_vb) {
+                        wgpuRenderPassEncoderSetVertexBuffer(pass, 0u, t->builtin_vb, 0u,
+                                                             WGPU_WHOLE_SIZE);
+                        cur_vb = t->builtin_vb;
+                    }
+                    if (cur_ib != t->builtin_ib) {
+                        wgpuRenderPassEncoderSetIndexBuffer(pass, t->builtin_ib,
+                                                            WGPUIndexFormat_Uint32, 0u,
+                                                            WGPU_WHOLE_SIZE);
+                        cur_ib = t->builtin_ib;
+                    }
+                    wgpuRenderPassEncoderDrawIndexed(pass, bm->index_count, 1u, bm->first_index,
+                                                     bm->base_vertex, 0u);
+                } else {
+                    const TtToonGpuMesh *mesh = &t->mesh_cache[ed->mesh_index];
+                    if (cur_vb != mesh->vertex_buffer) {
+                        wgpuRenderPassEncoderSetVertexBuffer(pass, 0u, mesh->vertex_buffer, 0u,
+                                                             WGPU_WHOLE_SIZE);
+                        cur_vb = mesh->vertex_buffer;
+                    }
+                    if (cur_ib != mesh->index_buffer) {
+                        wgpuRenderPassEncoderSetIndexBuffer(pass, mesh->index_buffer,
+                                                            WGPUIndexFormat_Uint32, 0u,
+                                                            WGPU_WHOLE_SIZE);
+                        cur_ib = mesh->index_buffer;
+                    }
+                    wgpuRenderPassEncoderDrawIndexed(pass, mesh->total_index_count, 1u, 0u, 0, 0u);
+                }
             }
         }
     }
 
     wgpuRenderPassEncoderEnd(pass);
     wgpuRenderPassEncoderRelease(pass);
-    free(items);
     if (out_object_count != NULL) {
         *out_object_count = entity_drawn;
     }
@@ -2111,7 +2741,12 @@ bool tt_toon_renderer_encode(TtToonRenderer *t, WGPUCommandEncoder encoder,
 void tt_toon_renderer_release(TtToonRenderer *t) {
     tt_toon_renderer_clear_cache(t);
     free(t->mesh_cache);
+    free(t->raw_path_cache);
     free(t->failed_mesh_paths);
+    free(t->draw_items);
+    free(t->sort_keys_a);
+    free(t->sort_keys_b);
+    free(t->entity_draws);
     if (t->white_material_bind_group != NULL) {
         wgpuBindGroupRelease(t->white_material_bind_group);
     }
@@ -2200,5 +2835,6 @@ void tt_toon_renderer_release(TtToonRenderer *t) {
         wgpuBindGroupLayoutRelease(t->frame_layout);
     }
     free(t->object_staging);
+    free(t->object_uploaded);
     memset(t, 0, sizeof *t);
 }
