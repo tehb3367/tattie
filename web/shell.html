@@ -17,6 +17,7 @@ html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background:
 <div id="status" role="alert"></div>
 <script>
 var tattieStatus = document.getElementById('status');
+var tattieErrors = [];
 function tattieShowStatus(text) {
   tattieStatus.textContent = text;
   tattieStatus.classList.add('visible');
@@ -33,12 +34,25 @@ var Module = {
   print: function (text) { console.log(text); },
   printErr: function (text) {
     console.error(text);
+    tattieErrors.push(text);
+    if (tattieErrors.length > 12) {
+      tattieErrors.shift();
+    }
     if (text.indexOf('tattie:') === 0) {
-      tattieShowStatus(text);
+      tattieShowStatus(tattieErrors.join('\n'));
+      tattieErrors = [];
     }
   },
   onAbort: function (what) { tattieShowStatus('tattie stopped: ' + what); }
 };
+var tattieParams = new URLSearchParams(window.location.search);
+Module.arguments = [];
+['scene', 'style', 'cam'].forEach(function (key) {
+  var value = tattieParams.get(key);
+  if (value) {
+    Module.arguments.push('--' + key, value);
+  }
+});
 if (!navigator.gpu) {
   Module.noInitialRun = true;
   tattieShowStatus('WebGPU is not available in this browser.\nUse a current Chrome or Edge, or Safari 26 or later, over http://localhost or https.');

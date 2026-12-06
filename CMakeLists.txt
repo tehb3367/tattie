@@ -179,7 +179,7 @@ if(EMSCRIPTEN)
     "-sMIN_CHROME_VERSION=113000"
     "-sMIN_SAFARI_VERSION=170000"
     "-sMIN_FIREFOX_VERSION=120000"
-    "-sINCOMING_MODULE_JS_API=canvas,print,printErr,onAbort,noInitialRun"
+    "-sINCOMING_MODULE_JS_API=canvas,print,printErr,onAbort,noInitialRun,arguments"
     "SHELL:--closure 1"
     "--embed-file=${CMAKE_CURRENT_SOURCE_DIR}/scenes@/scenes"
     "--embed-file=${CMAKE_CURRENT_SOURCE_DIR}/assets@/assets"

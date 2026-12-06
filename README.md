@@ -62,7 +62,7 @@ emcmake cmake --preset web
 cmake --build --preset web
 ```
 
-The web page (`build/web/tattie.html` + `.js` + `.wasm`) has no command line: it runs the viewer on `scenes/demo.jsonc` (`scenes/`, `styles/`, `assets/`, and `worlds/` are embedded into the build with `--embed-file`, so rebuild after editing them; no reload or `ctl` on the web) in a full-window canvas sized for `devicePixelRatio`, and shows a message instead if `navigator.gpu` is missing. Its HTML shell is `web/shell.html`. WebGPU needs a secure context, so open it over `http://127.0.0.1` or `localhost` (which `tattie serve` uses), not `file://`.
+The web page (`build/web/tattie.html` + `.js` + `.wasm`) has no command line: it runs the viewer on `scenes/demo.jsonc` unless the URL picks something else with `?scene=`, `&style=` and `&cam=`, for example `tattie.html?scene=worlds/island.world.jsonc&cam=orbit&style=styles/street.style.jsonc` (`scenes/`, `styles/`, `assets/`, and `worlds/` are embedded into the build with `--embed-file`, so rebuild after editing them; no reload or `ctl` on the web) in a full-window canvas sized for `devicePixelRatio`, and shows a message instead if `navigator.gpu` is missing. Its HTML shell is `web/shell.html`. WebGPU needs a secure context, so open it over `http://127.0.0.1` or `localhost` (which `tattie serve` uses), not `file://`.
 
 ## Scenes
 

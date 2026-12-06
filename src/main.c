@@ -2,6 +2,8 @@
 
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdio.h>
+#include <string.h>
 
 #include "headless.h"
 #include "sim.h"
@@ -9,7 +11,7 @@
 
 static TtViewer web_viewer;
 
-int main(void) {
+int main(int argc, char **argv) {
     TtViewOptions options = {
         .scene_path = "scenes/demo.jsonc",
         .camera = NULL,
@@ -23,6 +25,21 @@ int main(void) {
         .watch = false,
         .json_mode = false,
     };
+    for (int i = 1; i + 1 < argc; i += 2) {
+        const char *value = argv[i + 1];
+        if (value[0] == '\0') {
+            continue;
+        }
+        if (strcmp(argv[i], "--scene") == 0) {
+            options.scene_path = value;
+        } else if (strcmp(argv[i], "--style") == 0) {
+            options.style_path = value;
+        } else if (strcmp(argv[i], "--cam") == 0) {
+            options.camera = value;
+        } else {
+            fprintf(stderr, "tattie: unknown page option '%s'\n", argv[i]);
+        }
+    }
     return tt_viewer_run(&web_viewer, &options);
 }
 
