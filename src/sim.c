@@ -2,6 +2,7 @@
 
 #include <math.h>
 #include <stddef.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "components.h"
@@ -299,17 +300,29 @@ void tt_orbit_camera_compute_transform(const TtOrbitCamera *orbit, const float t
     }
 }
 
-static bool resolve_target_entity(TtWorld *world, TtComponentId transform_id, const char *name,
-                                  float out_pos[3]) {
+static TtTransform *pool_view_transform(const TtPoolView *view, TtEntity entity) {
+    uint32_t idx = entity & TT_ENTITY_INDEX_MASK;
+    if (idx >= view->sparse_capacity) {
+        return NULL;
+    }
+    uint32_t dense = view->sparse[idx];
+    if (dense >= view->count || view->dense_entities[dense] != entity) {
+        return NULL;
+    }
+    return (TtTransform *)(void *)(view->dense_data + (size_t)dense * view->stride);
+}
+
+static bool resolve_target_entity(TtWorld *world, const TtPoolView *transform_view,
+                                  bool has_transform_pool, const char *name, float out_pos[3]) {
     if (name == NULL || name[0] == '\0') {
         return false;
     }
-    TtEntity target = tt_world_find_named(world, name, strlen(name), NULL);
+    TtEntity target = tt_world_find_named_cstr(world, name);
     if (target == TT_ENTITY_NULL) {
         return false;
     }
     const TtTransform *t =
-        transform_id != TT_COMPONENT_INVALID ? tt_component_get(world, target, transform_id) : NULL;
+        has_transform_pool ? pool_view_transform(transform_view, target) : NULL;
     if (t != NULL) {
         out_pos[0] = t->position[0];
         out_pos[1] = t->position[1];
@@ -323,7 +336,15 @@ static bool resolve_target_entity(TtWorld *world, TtComponentId transform_id, co
 }
 
 static TtTransform *ensure_transform(TtWorld *world, TtEntity entity, TtComponentId *transform_id,
+                                     TtPoolView *transform_view, bool *has_transform_pool,
                                      bool *existed) {
+    if (*has_transform_pool) {
+        TtTransform *existing = pool_view_transform(transform_view, entity);
+        if (existing != NULL) {
+            *existed = true;
+            return existing;
+        }
+    }
     if (*transform_id == TT_COMPONENT_INVALID) {
         const TtComponentSchema *schema =
             tt_schema_find(TT_TRANSFORM_COMPONENT, strlen(TT_TRANSFORM_COMPONENT));
@@ -335,38 +356,83 @@ static TtTransform *ensure_transform(TtWorld *world, TtEntity entity, TtComponen
             return NULL;
         }
     }
-    TtTransform *existing = tt_component_get(world, entity, *transform_id);
-    if (existing != NULL) {
-        *existed = true;
-        return existing;
-    }
     *existed = false;
     TtTransform identity = tt_transform_identity();
-    return tt_component_set(world, entity, *transform_id, &identity);
+    TtTransform *added = tt_component_set(world, entity, *transform_id, &identity);
+    *has_transform_pool = tt_world_pool_view(world, *transform_id, transform_view);
+    return added;
+}
+
+static void sort_dense_by_slot(const TtEntity *entities, uint32_t *order, uint32_t count) {
+    for (uint32_t gap = count / 2u; gap > 0u; gap /= 2u) {
+        for (uint32_t i = gap; i < count; ++i) {
+            uint32_t tmp = order[i];
+            uint32_t tmp_slot = entities[tmp] & TT_ENTITY_INDEX_MASK;
+            uint32_t j = i;
+            while (j >= gap && (entities[order[j - gap]] & TT_ENTITY_INDEX_MASK) > tmp_slot) {
+                order[j] = order[j - gap];
+                j -= gap;
+            }
+            order[j] = tmp;
+        }
+    }
+}
+
+static const uint32_t *build_slot_order(const TtPoolView *view, uint32_t *stack_buf,
+                                        uint32_t stack_cap, uint32_t **heap_buf) {
+    *heap_buf = NULL;
+    if (view->dense_sorted_by_slot || view->count <= 1u) {
+        return NULL;
+    }
+    uint32_t *order = stack_buf;
+    if (view->count > stack_cap) {
+        order = malloc((size_t)view->count * sizeof *order);
+        if (order == NULL) {
+            return NULL;
+        }
+        *heap_buf = order;
+    }
+    for (uint32_t i = 0u; i < view->count; ++i) {
+        order[i] = i;
+    }
+    sort_dense_by_slot(view->dense_entities, order, view->count);
+    return order;
 }
 
 static void update_camera_rigs(TtWorld *world, float dt, bool initial_sync) {
     if (world == NULL) {
         return;
     }
-    TtComponentId orbit_id = tt_component_find(world, TT_ORBIT_CAMERA_COMPONENT);
-    TtComponentId follow_id = tt_component_find(world, TT_FOLLOW_CAMERA_COMPONENT);
+    TtComponentId orbit_id = tt_world_builtin_component(world, TT_BUILTIN_ORBIT_CAMERA);
+    TtComponentId follow_id = tt_world_builtin_component(world, TT_BUILTIN_FOLLOW_CAMERA);
     if (orbit_id == TT_COMPONENT_INVALID && follow_id == TT_COMPONENT_INVALID) {
         return;
     }
-    TtComponentId transform_id = tt_component_find(world, TT_TRANSFORM_COMPONENT);
-    uint32_t slots = tt_world_slot_count(world);
+    TtPoolView orbit_view;
+    TtPoolView follow_view;
+    bool has_orbit = orbit_id != TT_COMPONENT_INVALID &&
+                     tt_world_pool_view(world, orbit_id, &orbit_view) && orbit_view.count > 0u;
+    bool has_follow = follow_id != TT_COMPONENT_INVALID &&
+                      tt_world_pool_view(world, follow_id, &follow_view) && follow_view.count > 0u;
+    if (!has_orbit && !has_follow) {
+        return;
+    }
 
-    if (orbit_id != TT_COMPONENT_INVALID) {
-        for (uint32_t index = 0u; index < slots; ++index) {
-            TtEntity entity = tt_world_entity_at_slot(world, index);
-            if (entity == TT_ENTITY_NULL) {
-                continue;
-            }
-            TtOrbitCamera *orbit = tt_component_get(world, entity, orbit_id);
-            if (orbit == NULL) {
-                continue;
-            }
+    TtComponentId transform_id = tt_world_builtin_component(world, TT_BUILTIN_TRANSFORM);
+    TtPoolView transform_view;
+    bool has_transform = transform_id != TT_COMPONENT_INVALID &&
+                         tt_world_pool_view(world, transform_id, &transform_view);
+
+    uint32_t stack_order[64];
+
+    if (has_orbit) {
+        uint32_t *heap_order = NULL;
+        const uint32_t *order = build_slot_order(&orbit_view, stack_order, 64u, &heap_order);
+        for (uint32_t i = 0u; i < orbit_view.count; ++i) {
+            uint32_t dense = order != NULL ? order[i] : i;
+            TtEntity entity = orbit_view.dense_entities[dense];
+            TtOrbitCamera *orbit =
+                (TtOrbitCamera *)(void *)(orbit_view.dense_data + (size_t)dense * orbit_view.stride);
             if (!initial_sync && orbit->yaw_speed != 0.0f) {
                 orbit->yaw += orbit->yaw_speed * dt;
             }
@@ -375,31 +441,34 @@ static void update_camera_rigs(TtWorld *world, float dt, bool initial_sync) {
                 clamp_float(orbit->distance, orbit->min_distance, orbit->max_distance);
 
             float resolved[3];
-            if (resolve_target_entity(world, transform_id, orbit->target_entity, resolved)) {
+            if (resolve_target_entity(world, &transform_view, has_transform, orbit->target_entity,
+                                      resolved)) {
                 orbit->target[0] = resolved[0];
                 orbit->target[1] = resolved[1];
                 orbit->target[2] = resolved[2];
             }
             bool existed = false;
-            TtTransform *transform = ensure_transform(world, entity, &transform_id, &existed);
+            TtTransform *transform = ensure_transform(world, entity, &transform_id, &transform_view,
+                                                      &has_transform, &existed);
             if (transform != NULL) {
                 tt_orbit_camera_compute_transform(orbit, orbit->target, transform);
             }
         }
+        free(heap_order);
     }
 
-    if (follow_id != TT_COMPONENT_INVALID) {
-        for (uint32_t index = 0u; index < slots; ++index) {
-            TtEntity entity = tt_world_entity_at_slot(world, index);
-            if (entity == TT_ENTITY_NULL) {
-                continue;
-            }
-            const TtFollowCamera *follow = tt_component_get(world, entity, follow_id);
-            if (follow == NULL) {
-                continue;
-            }
+    if (has_follow) {
+        uint32_t *heap_order = NULL;
+        const uint32_t *order = build_slot_order(&follow_view, stack_order, 64u, &heap_order);
+        for (uint32_t i = 0u; i < follow_view.count; ++i) {
+            uint32_t dense = order != NULL ? order[i] : i;
+            TtEntity entity = follow_view.dense_entities[dense];
+            const TtFollowCamera *follow =
+                (const TtFollowCamera *)(const void *)(follow_view.dense_data +
+                                                       (size_t)dense * follow_view.stride);
             float target_pos[3];
-            if (!resolve_target_entity(world, transform_id, follow->target_entity, target_pos)) {
+            if (!resolve_target_entity(world, &transform_view, has_transform, follow->target_entity,
+                                       target_pos)) {
                 continue;
             }
             float desired[3] = {
@@ -413,7 +482,8 @@ static void update_camera_rigs(TtWorld *world, float dt, bool initial_sync) {
                 target_pos[2] + follow->look_offset[2],
             };
             bool existed = false;
-            TtTransform *transform = ensure_transform(world, entity, &transform_id, &existed);
+            TtTransform *transform = ensure_transform(world, entity, &transform_id, &transform_view,
+                                                      &has_transform, &existed);
             if (transform == NULL) {
                 continue;
             }
@@ -430,6 +500,7 @@ static void update_camera_rigs(TtWorld *world, float dt, bool initial_sync) {
             }
             quat_look_at(transform->position, look_at, transform->rotation_xyzw);
         }
+        free(heap_order);
     }
 }
 

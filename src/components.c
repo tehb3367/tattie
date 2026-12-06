@@ -387,6 +387,7 @@ bool tt_name_set(TtName *name, const char *text) {
     if (name == NULL) {
         return false;
     }
+    tt_ecs_notify_name_mutation();
     memset(name->value, 0, sizeof name->value);
     if (text == NULL) {
         return true;
@@ -440,43 +441,110 @@ static void quaternion_normalize(float q[4]) {
         q[3] = 1.0f;
         return;
     }
-    for (int i = 0; i < 4; ++i) {
-        q[i] /= length;
-    }
+    q[0] /= length;
+    q[1] /= length;
+    q[2] /= length;
+    q[3] /= length;
 }
 
 static void integrate_rotation(float rotation_xyzw[4], const float angular[3], float dt) {
-    float speed = sqrtf(angular[0] * angular[0] + angular[1] * angular[1] + angular[2] * angular[2]);
-    float angle = speed * dt;
-    if (angle > SMALL_ROTATION_ANGLE || angle < -SMALL_ROTATION_ANGLE) {
-        float sine;
-        float cosine;
-        tt_sincosf(angle * 0.5f, &sine, &cosine);
-        float half_sine = sine / speed;
-        float step[4] = {
-            angular[0] * half_sine,
-            angular[1] * half_sine,
-            angular[2] * half_sine,
-            cosine,
-        };
-        quaternion_multiply(step, rotation_xyzw, rotation_xyzw);
+    float ax = angular[0];
+    float ay = angular[1];
+    float az = angular[2];
+    float speed_sq = ax * ax + ay * ay + az * az;
+    if (speed_sq > 0.0f) {
+        float speed = sqrtf(speed_sq);
+        float angle = speed * dt;
+        if (angle > SMALL_ROTATION_ANGLE || angle < -SMALL_ROTATION_ANGLE) {
+            float sine;
+            float cosine;
+            tt_sincosf(angle * 0.5f, &sine, &cosine);
+            float half_sine = sine / speed;
+            float step[4] = {
+                ax * half_sine,
+                ay * half_sine,
+                az * half_sine,
+                cosine,
+            };
+            quaternion_multiply(step, rotation_xyzw, rotation_xyzw);
+        }
     }
     quaternion_normalize(rotation_xyzw);
 }
 
+static void step_entity_movement(TtTransform *transform, const TtVelocity *velocity, float dt) {
+    transform->position[0] += velocity->linear[0] * dt;
+    transform->position[1] += velocity->linear[1] * dt;
+    transform->position[2] += velocity->linear[2] * dt;
+    integrate_rotation(transform->rotation_xyzw, velocity->angular_radians_per_second, dt);
+}
+
 void tt_movement_system(TtWorld *world, float dt, void *user) {
     (void)user;
-    TtComponentId terms[2] = {
-        tt_component_find(world, TT_TRANSFORM_COMPONENT),
-        tt_component_find(world, TT_VELOCITY_COMPONENT),
-    };
-    TtQuery query = tt_query_begin(world, terms, 2u);
-    while (tt_query_next(&query)) {
-        TtTransform *transform = tt_query_term(&query, 0u);
-        const TtVelocity *velocity = tt_query_term(&query, 1u);
-        for (int axis = 0; axis < 3; ++axis) {
-            transform->position[axis] += velocity->linear[axis] * dt;
+    TtComponentId transform_id = tt_world_builtin_component(world, TT_BUILTIN_TRANSFORM);
+    TtComponentId velocity_id = tt_world_builtin_component(world, TT_BUILTIN_VELOCITY);
+    if (transform_id == TT_COMPONENT_INVALID || velocity_id == TT_COMPONENT_INVALID) {
+        return;
+    }
+    TtPoolView tr_view;
+    TtPoolView vel_view;
+    if (!tt_world_pool_view(world, transform_id, &tr_view) || tr_view.count == 0u ||
+        !tt_world_pool_view_const(world, velocity_id, &vel_view) || vel_view.count == 0u) {
+        return;
+    }
+    if (vel_view.count <= tr_view.count) {
+        const TtEntity *vel_entities = vel_view.dense_entities;
+        const unsigned char *vel_data = vel_view.dense_data;
+        size_t vel_stride = vel_view.stride;
+        uint32_t vel_count = vel_view.count;
+        const uint32_t *tr_sparse = tr_view.sparse;
+        uint32_t tr_sparse_cap = tr_view.sparse_capacity;
+        const TtEntity *tr_entities = tr_view.dense_entities;
+        unsigned char *tr_data = tr_view.dense_data;
+        size_t tr_stride = tr_view.stride;
+        uint32_t tr_count = tr_view.count;
+        for (uint32_t i = 0u; i < vel_count; ++i) {
+            TtEntity entity = vel_entities[i];
+            uint32_t idx = entity & TT_ENTITY_INDEX_MASK;
+            if (idx >= tr_sparse_cap) {
+                continue;
+            }
+            uint32_t tr_dense = tr_sparse[idx];
+            if (tr_dense >= tr_count || tr_entities[tr_dense] != entity) {
+                continue;
+            }
+            TtTransform *transform =
+                (TtTransform *)(void *)(tr_data + (size_t)tr_dense * tr_stride);
+            const TtVelocity *velocity =
+                (const TtVelocity *)(const void *)(vel_data + (size_t)i * vel_stride);
+            step_entity_movement(transform, velocity, dt);
         }
-        integrate_rotation(transform->rotation_xyzw, velocity->angular_radians_per_second, dt);
+    } else {
+        const TtEntity *tr_entities = tr_view.dense_entities;
+        unsigned char *tr_data = tr_view.dense_data;
+        size_t tr_stride = tr_view.stride;
+        uint32_t tr_count = tr_view.count;
+        const uint32_t *vel_sparse = vel_view.sparse;
+        uint32_t vel_sparse_cap = vel_view.sparse_capacity;
+        const TtEntity *vel_entities = vel_view.dense_entities;
+        const unsigned char *vel_data = vel_view.dense_data;
+        size_t vel_stride = vel_view.stride;
+        uint32_t vel_count = vel_view.count;
+        for (uint32_t i = 0u; i < tr_count; ++i) {
+            TtEntity entity = tr_entities[i];
+            uint32_t idx = entity & TT_ENTITY_INDEX_MASK;
+            if (idx >= vel_sparse_cap) {
+                continue;
+            }
+            uint32_t vel_dense = vel_sparse[idx];
+            if (vel_dense >= vel_count || vel_entities[vel_dense] != entity) {
+                continue;
+            }
+            TtTransform *transform =
+                (TtTransform *)(void *)(tr_data + (size_t)i * tr_stride);
+            const TtVelocity *velocity =
+                (const TtVelocity *)(const void *)(vel_data + (size_t)vel_dense * vel_stride);
+            step_entity_movement(transform, velocity, dt);
+        }
     }
 }

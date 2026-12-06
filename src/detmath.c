@@ -87,17 +87,15 @@ static void quadrant_sincos(double r, unsigned int quadrant, double *out_sin, do
 }
 
 static uint32_t two_over_pi_window(unsigned int bit) {
-    unsigned int word = bit / 32u;
-    unsigned int shift = bit % 32u;
+    unsigned int word = bit >> 5;
+    unsigned int shift = bit & 31u;
     uint64_t pair = ((uint64_t)two_over_pi_words[word] << 32) | two_over_pi_words[word + 1u];
     return (uint32_t)(pair >> (32u - shift));
 }
 
-static double reduce_quadrants(float magnitude, unsigned int *out_quadrant) {
-    uint32_t bits;
-    memcpy(&bits, &magnitude, sizeof bits);
-    int exponent = (int)((bits >> 23) & 0xffu) - FLOAT_EXPONENT_BIAS_AND_MANTISSA;
-    uint64_t mantissa = (uint64_t)((bits & 0x7fffffu) | 0x800000u);
+static double reduce_quadrants_bits(uint32_t abs_bits, unsigned int *out_quadrant) {
+    int exponent = (int)(abs_bits >> 23) - FLOAT_EXPONENT_BIAS_AND_MANTISSA;
+    uint64_t mantissa = (uint64_t)((abs_bits & 0x7fffffu) | 0x800000u);
     unsigned int origin = (unsigned int)(exponent + TWO_OVER_PI_WINDOW_ORIGIN);
     uint64_t high = mantissa * two_over_pi_window(origin);
     uint64_t middle = mantissa * two_over_pi_window(origin + 32u);
@@ -113,22 +111,73 @@ static double reduce_quadrants(float magnitude, unsigned int *out_quadrant) {
     return signed_fraction * PI_SCALED_BY_2_POW_MINUS_63;
 }
 
+static void sincos_kernel_estrin(double r, double *out_sin, double *out_cos) {
+    double z = r * r;
+    double z2 = z * z;
+    double z4 = z2 * z2;
+
+    double s0 = -0x1.5555555555555p-3 + z * 0x1.1111111111111p-7;
+    double s1 = -0x1.a01a01a01a01ap-13 + z * 0x1.71de3a556c734p-19;
+    double s2 = -0x1.ae64567f544e4p-26 + z * 0x1.6124613a86d09p-33;
+    double s3 = -0x1.ae7f3e733b81fp-41 + z * 0x1.952c77030ad4ap-49;
+    double sp = (s0 + z2 * s1) + z4 * (s2 + z2 * s3);
+    *out_sin = r + (r * z) * sp;
+
+    double c0 = -0x1.0000000000000p-1 + z * 0x1.5555555555555p-5;
+    double c1 = -0x1.6c16c16c16c17p-10 + z * 0x1.a01a01a01a01ap-16;
+    double c2 = -0x1.27e4fb7789f5cp-22 + z * 0x1.1eed8eff8d898p-29;
+    double c3 =
+        -0x1.93974a8c07c9dp-37 + z * (0x1.ae7f3e733b81fp-45 + z * -0x1.6827863b97d97p-53);
+    double cp = (c0 + z2 * c1) + z4 * (c2 + z2 * c3);
+    *out_cos = 1.0 + z * cp;
+}
+
 void tt_sincosf(float x, float *out_sin, float *out_cos) {
-    if (isnan(x) || isinf(x)) {
-        *out_sin = quiet_nan_float();
-        *out_cos = quiet_nan_float();
+    uint32_t bits;
+    memcpy(&bits, &x, sizeof bits);
+    uint32_t abs_bits = bits & UINT32_C(0x7fffffff);
+    if (abs_bits >= UINT32_C(0x7f800000)) {
+        float nan_val = quiet_nan_float();
+        *out_sin = nan_val;
+        *out_cos = nan_val;
         return;
     }
-    float magnitude = fabsf(x);
-    unsigned int quadrant = 0u;
-    double r = (double)magnitude;
-    if (!(magnitude < FLOAT_PI_OVER_4)) {
-        r = reduce_quadrants(magnitude, &quadrant);
+    if (abs_bits < UINT32_C(0x3f490fdb)) {
+        float mag;
+        memcpy(&mag, &abs_bits, sizeof mag);
+        double s;
+        double c;
+        sincos_kernel_estrin((double)mag, &s, &c);
+        *out_sin = (float)((bits & UINT32_C(0x80000000)) ? -s : s);
+        *out_cos = (float)c;
+        return;
     }
+    unsigned int quadrant = 0u;
+    double r = reduce_quadrants_bits(abs_bits, &quadrant);
+    double sk;
+    double ck;
+    sincos_kernel_estrin(r, &sk, &ck);
     double s;
     double c;
-    quadrant_sincos(r, quadrant, &s, &c);
-    *out_sin = (float)(signbit(x) ? -s : s);
+    switch (quadrant) {
+    case 0u:
+        s = sk;
+        c = ck;
+        break;
+    case 1u:
+        s = ck;
+        c = -sk;
+        break;
+    case 2u:
+        s = -sk;
+        c = -ck;
+        break;
+    default:
+        s = -ck;
+        c = sk;
+        break;
+    }
+    *out_sin = (float)((bits & UINT32_C(0x80000000)) ? -s : s);
     *out_cos = (float)c;
 }
 
