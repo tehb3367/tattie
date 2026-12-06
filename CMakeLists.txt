@@ -92,6 +92,7 @@ add_executable(tattie
   src/render_scene.c
   src/offscreen.c
   src/png.c
+  src/mesh.c
   src/image_diff.c
   src/cmd_shot.c
   src/ipc.c
@@ -116,6 +117,7 @@ target_include_directories(tattie PRIVATE
 
 target_include_directories(tattie SYSTEM PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/third_party/stb
+  ${CMAKE_CURRENT_SOURCE_DIR}/third_party/cgltf
 )
 
 target_link_libraries(tattie PRIVATE ${TATTIE_CGLM_TARGET})
@@ -137,10 +139,11 @@ if(EMSCRIPTEN)
   target_compile_definitions(tattie PRIVATE TATTIE_PLATFORM_WEB=1)
   set(TATTIE_WEB_SHELL ${CMAKE_CURRENT_SOURCE_DIR}/web/shell.html)
   file(GLOB TATTIE_WEB_SCENES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/scenes/*.jsonc)
+  file(GLOB_RECURSE TATTIE_WEB_ASSETS CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/assets/*)
   set_target_properties(tattie PROPERTIES
     SUFFIX ".html"
     LINKER_LANGUAGE CXX
-    LINK_DEPENDS "${TATTIE_WEB_SHELL};${TATTIE_WEB_SCENES}"
+    LINK_DEPENDS "${TATTIE_WEB_SHELL};${TATTIE_WEB_SCENES};${TATTIE_WEB_ASSETS}"
   )
   target_compile_options(tattie PRIVATE "--use-port=${TATTIE_EMDAWNWEBGPU_PORT}" "--use-port=sdl3")
   target_link_options(tattie PRIVATE
@@ -150,6 +153,7 @@ if(EMSCRIPTEN)
     "-sENVIRONMENT=web"
     "-sALLOW_MEMORY_GROWTH=1"
     "--embed-file=${CMAKE_CURRENT_SOURCE_DIR}/scenes@/scenes"
+    "--embed-file=${CMAKE_CURRENT_SOURCE_DIR}/assets@/assets"
   )
 else()
   target_link_libraries(tattie PRIVATE dawn::webgpu_dawn ${TATTIE_SDL3_TARGET})
