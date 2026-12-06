@@ -7,6 +7,7 @@
 #include "fs.h"
 #include "json_out.h"
 #include "scene.h"
+#include "style.h"
 #include "test_file.h"
 
 #define TT_SCENE_EXTENSION ".jsonc"
@@ -35,8 +36,12 @@ static bool add_target(const char *path, TtPathList *files, TtDiagnostics *diags
 }
 
 static void check_file(const char *path, TtDiagnostics *diags) {
+    if (tt_path_has_extension(path, TT_STYLE_EXTENSION)) {
+        (void)tt_style_load_file(path, NULL, diags);
+        return;
+    }
     if (!tt_path_has_extension(path, TT_TEST_EXTENSION)) {
-        (void)tt_scene_load_file(NULL, path, NULL, diags);
+        (void)tt_scene_check_file(path, diags);
         return;
     }
     TtTestFile test_file;

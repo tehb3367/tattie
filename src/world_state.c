@@ -164,6 +164,10 @@ static void hash_field(uint64_t *hash, const TtFieldDesc *field, const void *dat
         hash_text(hash, text, len);
         return;
     }
+    if (field->type == TT_FIELD_BOOL) {
+        hash_byte(hash, tt_schema_field_bool(field, data) ? 1u : 0u);
+        return;
+    }
     const float *values = tt_schema_field_floats(field, data);
     size_t count = tt_schema_field_float_count(field);
     for (size_t i = 0; i < count; ++i) {

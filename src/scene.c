@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "components.h"
+#include "fs.h"
 #include "jsonc.h"
 #include "schema.h"
 
@@ -22,19 +23,55 @@ typedef struct SceneBuild {
     const TtJsoncValue **entity_values;
     NameRecord *names;
     size_t name_count;
+    char *style_path;
     bool ok;
 } SceneBuild;
 
-static const char *const top_level_keys[] = {"version", "entities"};
+static const char *const top_level_keys[] = {"version", "style", "entities"};
 
 void tt_scene_init(TtScene *scene) {
     scene->entities = NULL;
     scene->entity_count = 0;
+    scene->style_path = NULL;
+    scene->source_path = NULL;
 }
 
 void tt_scene_free(TtScene *scene) {
     free(scene->entities);
+    free(scene->style_path);
+    free(scene->source_path);
     tt_scene_init(scene);
+}
+
+static char *dup_text(const char *text) {
+    if (text == NULL) {
+        return NULL;
+    }
+    size_t len = strlen(text);
+    char *copy = malloc(len + 1u);
+    if (copy != NULL) {
+        memcpy(copy, text, len + 1u);
+    }
+    return copy;
+}
+
+static char *resolve_asset_path(const char *scene_file, const char *relative) {
+    if (scene_file == NULL || scene_file[0] == '\0') {
+        return dup_text(relative);
+    }
+    char *resolved = tt_path_resolve(scene_file, relative);
+    if (resolved == NULL) {
+        return NULL;
+    }
+    if (tt_fs_path_kind(resolved) == TT_PATH_FILE) {
+        return resolved;
+    }
+    if (relative[0] != '.' && relative[0] != '/' && relative[0] != '\\' &&
+        tt_fs_path_kind(relative) == TT_PATH_FILE) {
+        free(resolved);
+        return dup_text(relative);
+    }
+    return resolved;
 }
 
 static bool key_is(const TtJsoncMember *member, const char *key) {
@@ -64,6 +101,24 @@ static void check_version(SceneBuild *build, const TtJsoncValue *root, const TtJ
         tt_diag_add(build->diags, TT_SEVERITY_ERROR, build->file, value->line, value->col,
                     "unsupported scene version %g", value->as.number.value);
         tt_diag_hint(build->diags, "the only supported version is %d", TT_SCENE_VERSION);
+    }
+}
+
+static void check_style(SceneBuild *build, const TtJsoncValue *value) {
+    if (value->kind != TT_JSONC_STRING || value->as.string.len == 0u ||
+        memchr(value->as.string.data, '\0', value->as.string.len) != NULL) {
+        build->ok = false;
+        tt_diag_add(build->diags, TT_SEVERITY_ERROR, build->file, value->line, value->col,
+                    "expected 'style' to be a non-empty style file path");
+        tt_diag_hint(build->diags,
+                     "write it as \"style\": \"../styles/street.style.jsonc\" (relative to this "
+                     "scene)");
+        return;
+    }
+    build->style_path = resolve_asset_path(build->file, value->as.string.data);
+    if (build->style_path == NULL) {
+        build->ok = false;
+        build->diags->out_of_memory = true;
     }
 }
 
@@ -237,10 +292,79 @@ static bool commit(SceneBuild *build, TtWorld *world, TtScene *scene) {
     if (scene != NULL) {
         scene->entities = entities;
         scene->entity_count = build->entity_count;
+        scene->style_path = build->style_path;
+        build->style_path = NULL;
+        scene->source_path = dup_text(build->file);
+        if (build->file != NULL && scene->source_path == NULL) {
+            build->diags->out_of_memory = true;
+            tt_scene_free(scene);
+            return false;
+        }
     } else {
         free(entities);
     }
+    tt_camera_rig_sync(world);
     return true;
+}
+
+static void check_camera_target_ref(SceneBuild *build, const TtJsoncValue *entity_val,
+                                    const char *component_name, const char *target_name) {
+    if (target_name == NULL || target_name[0] == '\0') {
+        return;
+    }
+    for (size_t i = 0; i < build->name_count; ++i) {
+        if (strcmp(build->names[i].name, target_name) == 0) {
+            return;
+        }
+    }
+    const TtJsoncValue *comp = tt_jsonc_get(entity_val, component_name);
+    const TtJsoncValue *field = comp != NULL ? tt_jsonc_get(comp, "target_entity") : NULL;
+    const TtJsoncValue *where = field != NULL ? field : (comp != NULL ? comp : entity_val);
+    build->ok = false;
+    tt_diag_add(build->diags, TT_SEVERITY_ERROR, build->file, where->line, where->col,
+                "%s 'target_entity' references unknown entity '%s'", component_name, target_name);
+    if (build->name_count > 0u) {
+        const char **names = malloc(build->name_count * sizeof *names);
+        if (names != NULL) {
+            for (size_t i = 0; i < build->name_count; ++i) {
+                names[i] = build->names[i].name;
+            }
+            const char *suggestion =
+                tt_closest_name(target_name, strlen(target_name), names, build->name_count);
+            if (suggestion != NULL) {
+                tt_diag_hint(build->diags, "did you mean '%s'?", suggestion);
+            } else {
+                char joined[512];
+                tt_join_names(joined, sizeof joined, names, build->name_count);
+                tt_diag_hint(build->diags, "entities in this scene: %s", joined);
+            }
+            free(names);
+        }
+    }
+}
+
+static void validate_camera_targets(SceneBuild *build) {
+    const TtComponentSchema *orbit_schema =
+        tt_schema_find(TT_ORBIT_CAMERA_COMPONENT, strlen(TT_ORBIT_CAMERA_COMPONENT));
+    const TtComponentSchema *follow_schema =
+        tt_schema_find(TT_FOLLOW_CAMERA_COMPONENT, strlen(TT_FOLLOW_CAMERA_COMPONENT));
+    size_t orbit_index = orbit_schema != NULL ? (size_t)(orbit_schema - tt_schema_at(0))
+                                              : build->schema_count;
+    size_t follow_index = follow_schema != NULL ? (size_t)(follow_schema - tt_schema_at(0))
+                                                : build->schema_count;
+    for (size_t e = 0; e < build->entity_count; ++e) {
+        void **slots = &build->slots[e * build->schema_count];
+        if (orbit_index < build->schema_count && slots[orbit_index] != NULL) {
+            const TtOrbitCamera *orbit = slots[orbit_index];
+            check_camera_target_ref(build, build->entity_values[e], TT_ORBIT_CAMERA_COMPONENT,
+                                    orbit->target_entity);
+        }
+        if (follow_index < build->schema_count && slots[follow_index] != NULL) {
+            const TtFollowCamera *follow = slots[follow_index];
+            check_camera_target_ref(build, build->entity_values[e], TT_FOLLOW_CAMERA_COMPONENT,
+                                    follow->target_entity);
+        }
+    }
 }
 
 static void decode_entities(SceneBuild *build, const TtJsoncValue *value) {
@@ -267,6 +391,7 @@ static void decode_entities(SceneBuild *build, const TtJsoncValue *value) {
         build->entity_values[i] = &value->as.array.items[i];
         decode_entity(build, i, &value->as.array.items[i]);
     }
+    validate_camera_targets(build);
 }
 
 static void hint_parse_error(TtDiagnostics *diags, const char *message) {
@@ -309,11 +434,14 @@ bool tt_scene_load_buffer(TtWorld *world, const char *file, const char *src, siz
     }
 
     const TtJsoncValue *version = NULL;
+    const TtJsoncValue *style = NULL;
     const TtJsoncValue *entities = NULL;
     for (size_t i = 0; i < root->as.object.count; ++i) {
         const TtJsoncMember *member = &root->as.object.members[i];
         if (key_is(member, "version")) {
             version = &member->value;
+        } else if (key_is(member, "style")) {
+            style = &member->value;
         } else if (key_is(member, "entities")) {
             entities = &member->value;
         } else {
@@ -326,11 +454,14 @@ bool tt_scene_load_buffer(TtWorld *world, const char *file, const char *src, siz
             if (suggestion != NULL) {
                 tt_diag_hint(diags, "did you mean '%s'?", suggestion);
             } else {
-                tt_diag_hint(diags, "valid top-level keys are 'version' and 'entities'");
+                tt_diag_hint(diags, "valid top-level keys are 'version', 'style' and 'entities'");
             }
         }
     }
     check_version(&build, root, version);
+    if (style != NULL) {
+        check_style(&build, style);
+    }
     if (entities != NULL) {
         decode_entities(&build, entities);
     }
@@ -338,7 +469,16 @@ bool tt_scene_load_buffer(TtWorld *world, const char *file, const char *src, siz
     bool ok = build.ok && !diags->out_of_memory;
     if (ok && world != NULL) {
         ok = commit(&build, world, scene);
+    } else if (ok && scene != NULL) {
+        scene->style_path = build.style_path;
+        build.style_path = NULL;
+        scene->source_path = dup_text(file);
+        if (file != NULL && scene->source_path == NULL) {
+            diags->out_of_memory = true;
+            ok = false;
+        }
     }
+    free(build.style_path);
     free_slots(&build);
     free(build.entity_values);
     free(build.names);

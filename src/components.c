@@ -49,6 +49,9 @@ static const TtFieldDesc velocity_fields[] = {
 };
 
 #define CAMERA_DEFAULT_FOV_RADIANS 1.04719755f
+#define ORBIT_DEFAULT_PITCH_RADIANS 0.34906585f
+#define ORBIT_MIN_PITCH_RADIANS (-1.48352986f)
+#define ORBIT_MAX_PITCH_RADIANS 1.48352986f
 
 static const TtFieldDesc camera_fields[] = {
     {.name = "fov",
@@ -98,6 +101,139 @@ static const TtFieldDesc shape_fields[] = {
      .max_value = 1.0},
 };
 
+static const TtFieldDesc mesh_fields[] = {
+    {.name = "path",
+     .type = TT_FIELD_STRING,
+     .unit = TT_UNIT_NONE,
+     .offset = offsetof(TtMeshComp, path),
+     .capacity = TT_MESH_PATH_CAPACITY},
+    {.name = "color",
+     .type = TT_FIELD_VEC3,
+     .unit = TT_UNIT_NONE,
+     .offset = offsetof(TtMeshComp, color),
+     .default_value = {1.0f, 1.0f, 1.0f, 0.0f},
+     .has_range = true,
+     .min_value = 0.0,
+     .max_value = 1.0},
+    {.name = "palette_color",
+     .type = TT_FIELD_STRING,
+     .unit = TT_UNIT_NONE,
+     .offset = offsetof(TtMeshComp, palette_color),
+     .capacity = TT_PALETTE_COLOR_CAPACITY},
+    {.name = "cast_shadow",
+     .type = TT_FIELD_BOOL,
+     .unit = TT_UNIT_NONE,
+     .offset = offsetof(TtMeshComp, cast_shadow),
+     .default_bool = true},
+    {.name = "receive_shadow",
+     .type = TT_FIELD_BOOL,
+     .unit = TT_UNIT_NONE,
+     .offset = offsetof(TtMeshComp, receive_shadow),
+     .default_bool = true},
+    {.name = "outline",
+     .type = TT_FIELD_BOOL,
+     .unit = TT_UNIT_NONE,
+     .offset = offsetof(TtMeshComp, outline),
+     .default_bool = true},
+};
+
+static const TtFieldDesc orbit_camera_fields[] = {
+    {.name = "target",
+     .type = TT_FIELD_VEC3,
+     .unit = TT_UNIT_NONE,
+     .offset = offsetof(TtOrbitCamera, target),
+     .default_value = {0.0f, 0.0f, 0.0f, 0.0f}},
+    {.name = "target_entity",
+     .type = TT_FIELD_STRING,
+     .unit = TT_UNIT_NONE,
+     .offset = offsetof(TtOrbitCamera, target_entity),
+     .capacity = TT_NAME_CAPACITY},
+    {.name = "yaw",
+     .type = TT_FIELD_FLOAT,
+     .unit = TT_UNIT_DEGREES,
+     .offset = offsetof(TtOrbitCamera, yaw),
+     .default_value = {0.0f, 0.0f, 0.0f, 0.0f}},
+    {.name = "pitch",
+     .type = TT_FIELD_FLOAT,
+     .unit = TT_UNIT_DEGREES,
+     .offset = offsetof(TtOrbitCamera, pitch),
+     .default_value = {ORBIT_DEFAULT_PITCH_RADIANS, 0.0f, 0.0f, 0.0f},
+     .has_range = true,
+     .min_value = -89.0,
+     .max_value = 89.0},
+    {.name = "distance",
+     .type = TT_FIELD_FLOAT,
+     .unit = TT_UNIT_NONE,
+     .offset = offsetof(TtOrbitCamera, distance),
+     .default_value = {5.0f, 0.0f, 0.0f, 0.0f},
+     .has_range = true,
+     .min_value = 0.01,
+     .max_value = 10000.0},
+    {.name = "min_distance",
+     .type = TT_FIELD_FLOAT,
+     .unit = TT_UNIT_NONE,
+     .offset = offsetof(TtOrbitCamera, min_distance),
+     .default_value = {0.5f, 0.0f, 0.0f, 0.0f},
+     .has_range = true,
+     .min_value = 0.01,
+     .max_value = 10000.0},
+    {.name = "max_distance",
+     .type = TT_FIELD_FLOAT,
+     .unit = TT_UNIT_NONE,
+     .offset = offsetof(TtOrbitCamera, max_distance),
+     .default_value = {100.0f, 0.0f, 0.0f, 0.0f},
+     .has_range = true,
+     .min_value = 0.01,
+     .max_value = 10000.0},
+    {.name = "min_pitch",
+     .type = TT_FIELD_FLOAT,
+     .unit = TT_UNIT_DEGREES,
+     .offset = offsetof(TtOrbitCamera, min_pitch),
+     .default_value = {ORBIT_MIN_PITCH_RADIANS, 0.0f, 0.0f, 0.0f},
+     .has_range = true,
+     .min_value = -89.0,
+     .max_value = 89.0},
+    {.name = "max_pitch",
+     .type = TT_FIELD_FLOAT,
+     .unit = TT_UNIT_DEGREES,
+     .offset = offsetof(TtOrbitCamera, max_pitch),
+     .default_value = {ORBIT_MAX_PITCH_RADIANS, 0.0f, 0.0f, 0.0f},
+     .has_range = true,
+     .min_value = -89.0,
+     .max_value = 89.0},
+    {.name = "yaw_speed",
+     .type = TT_FIELD_FLOAT,
+     .unit = TT_UNIT_DEGREES_PER_SECOND,
+     .offset = offsetof(TtOrbitCamera, yaw_speed),
+     .default_value = {0.0f, 0.0f, 0.0f, 0.0f}},
+};
+
+static const TtFieldDesc follow_camera_fields[] = {
+    {.name = "target_entity",
+     .type = TT_FIELD_STRING,
+     .unit = TT_UNIT_NONE,
+     .offset = offsetof(TtFollowCamera, target_entity),
+     .capacity = TT_NAME_CAPACITY},
+    {.name = "offset",
+     .type = TT_FIELD_VEC3,
+     .unit = TT_UNIT_NONE,
+     .offset = offsetof(TtFollowCamera, offset),
+     .default_value = {0.0f, 3.0f, 6.0f, 0.0f}},
+    {.name = "look_offset",
+     .type = TT_FIELD_VEC3,
+     .unit = TT_UNIT_NONE,
+     .offset = offsetof(TtFollowCamera, look_offset),
+     .default_value = {0.0f, 1.0f, 0.0f, 0.0f}},
+    {.name = "damping",
+     .type = TT_FIELD_FLOAT,
+     .unit = TT_UNIT_NONE,
+     .offset = offsetof(TtFollowCamera, damping),
+     .default_value = {8.0f, 0.0f, 0.0f, 0.0f},
+     .has_range = true,
+     .min_value = 0.0,
+     .max_value = 1000.0},
+};
+
 static bool validate_camera(const void *data, const TtJsoncValue *value, const char *file,
                             TtDiagnostics *diags) {
     const TtCamera *camera = data;
@@ -111,6 +247,49 @@ static bool validate_camera(const void *data, const TtJsoncValue *value, const c
     tt_diag_add(diags, TT_SEVERITY_ERROR, file, value->line, value->col,
                 "camera 'far' (%s) must be greater than 'near' (%s)", far_text, near_text);
     tt_diag_hint(diags, "the defaults are \"near\": 0.1 and \"far\": 1000");
+    return false;
+}
+
+static bool validate_mesh(const void *data, const TtJsoncValue *value, const char *file,
+                          TtDiagnostics *diags) {
+    const TtMeshComp *mesh = data;
+    if (mesh->path[0] != '\0') {
+        return true;
+    }
+    tt_diag_add(diags, TT_SEVERITY_ERROR, file, value->line, value->col,
+                "mesh component requires a non-empty 'path'");
+    tt_diag_hint(diags, "add \"path\": \"assets/mascot.glb\" to the mesh component");
+    return false;
+}
+
+static bool validate_orbit_camera(const void *data, const TtJsoncValue *value, const char *file,
+                                  TtDiagnostics *diags) {
+    const TtOrbitCamera *orbit = data;
+    bool ok = true;
+    if (orbit->max_distance < orbit->min_distance) {
+        tt_diag_add(diags, TT_SEVERITY_ERROR, file, value->line, value->col,
+                    "orbit_camera 'max_distance' must be greater than or equal to 'min_distance'");
+        tt_diag_hint(diags, "set \"min_distance\" <= \"max_distance\"");
+        ok = false;
+    }
+    if (orbit->max_pitch < orbit->min_pitch) {
+        tt_diag_add(diags, TT_SEVERITY_ERROR, file, value->line, value->col,
+                    "orbit_camera 'max_pitch' must be greater than or equal to 'min_pitch'");
+        tt_diag_hint(diags, "set \"min_pitch\" <= \"max_pitch\" (degrees from -89 to 89)");
+        ok = false;
+    }
+    return ok;
+}
+
+static bool validate_follow_camera(const void *data, const TtJsoncValue *value, const char *file,
+                                   TtDiagnostics *diags) {
+    const TtFollowCamera *follow = data;
+    if (follow->target_entity[0] != '\0') {
+        return true;
+    }
+    tt_diag_add(diags, TT_SEVERITY_ERROR, file, value->line, value->col,
+                "follow_camera requires a non-empty 'target_entity'");
+    tt_diag_hint(diags, "add \"target_entity\": \"<entity name>\" to the follow_camera component");
     return false;
 }
 
@@ -146,6 +325,27 @@ static const TtComponentSchema builtin_schemas[] = {
      .fields = shape_fields,
      .field_count = sizeof shape_fields / sizeof shape_fields[0],
      .shorthand = false},
+    {.name = TT_MESH_COMPONENT,
+     .size = sizeof(TtMeshComp),
+     .alignment = _Alignof(TtMeshComp),
+     .fields = mesh_fields,
+     .field_count = sizeof mesh_fields / sizeof mesh_fields[0],
+     .shorthand = false,
+     .validate = validate_mesh},
+    {.name = TT_ORBIT_CAMERA_COMPONENT,
+     .size = sizeof(TtOrbitCamera),
+     .alignment = _Alignof(TtOrbitCamera),
+     .fields = orbit_camera_fields,
+     .field_count = sizeof orbit_camera_fields / sizeof orbit_camera_fields[0],
+     .shorthand = false,
+     .validate = validate_orbit_camera},
+    {.name = TT_FOLLOW_CAMERA_COMPONENT,
+     .size = sizeof(TtFollowCamera),
+     .alignment = _Alignof(TtFollowCamera),
+     .fields = follow_camera_fields,
+     .field_count = sizeof follow_camera_fields / sizeof follow_camera_fields[0],
+     .shorthand = false,
+     .validate = validate_follow_camera},
 };
 
 const TtComponentSchema *tt_builtin_component_schemas(size_t *count) {
@@ -179,7 +379,8 @@ bool tt_builtin_components_register(TtWorld *world, TtBuiltinComponents *out_ids
 }
 
 bool tt_builtin_systems_register(TtWorld *world) {
-    return tt_system_register(world, TT_MOVEMENT_SYSTEM, tt_movement_system, NULL);
+    return tt_system_register(world, TT_MOVEMENT_SYSTEM, tt_movement_system, NULL) &&
+           tt_system_register(world, TT_CAMERA_RIG_SYSTEM, tt_camera_rig_system, NULL);
 }
 
 bool tt_name_set(TtName *name, const char *text) {

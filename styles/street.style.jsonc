@@ -1,0 +1,50 @@
+{
+  "version": 1,
+  "name": "street",
+  "palette": {
+    "sky": [0.18, 0.72, 0.96],
+    "ink": [0.04, 0.04, 0.06],
+    "acid_lime": [0.76, 0.96, 0.14],
+    "spray_orange": [1.0, 0.36, 0.08],
+    "graffiti_pink": [0.98, 0.16, 0.56],
+    "cobalt": [0.12, 0.32, 0.92],
+    "sun_yellow": [1.0, 0.88, 0.12],
+    "concrete": [0.78, 0.80, 0.84],
+    "asphalt": [0.24, 0.25, 0.30],
+    "cream": [0.98, 0.96, 0.88]
+  },
+  "background": "sky",
+  "light": {
+    "direction": [-0.55, 0.75, 0.36],
+    "color": [1.0, 0.98, 0.90],
+    "ambient": [0.22, 0.24, 0.34],
+    "shadow_tint": [0.18, 0.20, 0.42]
+  },
+  "ramp": {
+    "filter": "nearest",
+    "stops": [
+      [0.26, 0.28, 0.46],
+      [0.74, 0.76, 0.82],
+      [1.0, 1.0, 1.0]
+    ]
+  },
+  "rim": {
+    "color": "acid_lime",
+    "power": 2.6,
+    "strength": 0.65
+  },
+  "outline": {
+    "enabled": true,
+    "width": 0.038,
+    "color": "ink"
+  },
+  "shadow": {
+    "mode": "both",
+    "blob_strength": 0.55,
+    "blob_softness": 0.15,
+    "blob_radius_scale": 1.05,
+    "map_resolution": 1024,
+    "map_bias": 0.002,
+    "map_strength": 0.72
+  }
+}
