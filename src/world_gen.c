@@ -8,6 +8,7 @@
 #include "detmath.h"
 #include "fs.h"
 #include "rng.h"
+#include "schema.h"
 
 #define WORLD_DEG_TO_RAD 0.01745329251994329577f
 #define WORLD_MAX_PROPS_PER_RULE 1024u
@@ -496,11 +497,19 @@ bool tt_world_build(const TtWorldSpec *spec, const char *source_path, TtWorld *w
     memset(&b, 0, sizeof b);
     b.world = world;
     b.scene = scene;
-    b.name_id = tt_component_find(world, TT_NAME_COMPONENT);
-    b.transform_id = tt_component_find(world, TT_TRANSFORM_COMPONENT);
-    b.camera_id = tt_component_find(world, TT_CAMERA_COMPONENT);
-    b.orbit_id = tt_component_find(world, TT_ORBIT_CAMERA_COMPONENT);
-    b.mesh_id = tt_component_find(world, TT_MESH_COMPONENT);
+    const TtComponentSchema *s_name = tt_schema_find(TT_NAME_COMPONENT, strlen(TT_NAME_COMPONENT));
+    const TtComponentSchema *s_tr =
+        tt_schema_find(TT_TRANSFORM_COMPONENT, strlen(TT_TRANSFORM_COMPONENT));
+    const TtComponentSchema *s_cam =
+        tt_schema_find(TT_CAMERA_COMPONENT, strlen(TT_CAMERA_COMPONENT));
+    const TtComponentSchema *s_orb =
+        tt_schema_find(TT_ORBIT_CAMERA_COMPONENT, strlen(TT_ORBIT_CAMERA_COMPONENT));
+    const TtComponentSchema *s_mesh = tt_schema_find(TT_MESH_COMPONENT, strlen(TT_MESH_COMPONENT));
+    b.name_id = s_name != NULL ? tt_schema_ensure_registered(world, s_name) : TT_COMPONENT_INVALID;
+    b.transform_id = s_tr != NULL ? tt_schema_ensure_registered(world, s_tr) : TT_COMPONENT_INVALID;
+    b.camera_id = s_cam != NULL ? tt_schema_ensure_registered(world, s_cam) : TT_COMPONENT_INVALID;
+    b.orbit_id = s_orb != NULL ? tt_schema_ensure_registered(world, s_orb) : TT_COMPONENT_INVALID;
+    b.mesh_id = s_mesh != NULL ? tt_schema_ensure_registered(world, s_mesh) : TT_COMPONENT_INVALID;
     if (b.name_id == TT_COMPONENT_INVALID || b.transform_id == TT_COMPONENT_INVALID ||
         b.camera_id == TT_COMPONENT_INVALID || b.orbit_id == TT_COMPONENT_INVALID ||
         b.mesh_id == TT_COMPONENT_INVALID) {
