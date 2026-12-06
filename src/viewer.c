@@ -341,6 +341,13 @@ static bool read_hash(const char *path, uint64_t *hash) {
 
 static void sync_renderer_style(TtViewer *viewer, TtSceneRenderer *renderer) {
     tt_scene_renderer_set_base_path(renderer, viewer->options.scene_path);
+    if (viewer->run != NULL) {
+        char mesh_err[256];
+        if (!tt_scene_renderer_sync_scene(renderer, &viewer->run->scene, mesh_err,
+                                          sizeof mesh_err)) {
+            fprintf(stderr, "view: could not upload procedural meshes: %s\n", mesh_err);
+        }
+    }
     if (viewer->has_style) {
         char err[256];
         if (!tt_scene_renderer_set_style(renderer, &viewer->style, err, sizeof err)) {

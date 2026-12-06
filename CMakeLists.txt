@@ -64,6 +64,8 @@ add_executable(tattie
   src/render_scene.c
   src/render_toon.c
   src/mesh.c
+  src/world_noise.c
+  src/world_mesh.c
   src/ipc.c
   src/file_stamp.c
   src/viewer.c

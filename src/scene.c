@@ -63,13 +63,50 @@ void tt_scene_init(TtScene *scene) {
     scene->entity_count = 0;
     scene->style_path = NULL;
     scene->source_path = NULL;
+    scene->overrides_path = NULL;
+    scene->procedural_meshes = NULL;
+    scene->procedural_mesh_count = 0u;
+    scene->procedural_mesh_capacity = 0u;
 }
 
 void tt_scene_free(TtScene *scene) {
     free(scene->entities);
     free(scene->style_path);
     free(scene->source_path);
+    free(scene->overrides_path);
+    for (size_t i = 0; i < scene->procedural_mesh_count; ++i) {
+        free(scene->procedural_meshes[i].key);
+        tt_mesh_free(&scene->procedural_meshes[i].mesh);
+    }
+    free(scene->procedural_meshes);
     tt_scene_init(scene);
+}
+
+bool tt_scene_add_procedural_mesh(TtScene *scene, const char *key, TtMeshData *mesh) {
+    if (scene == NULL || key == NULL || key[0] == '\0' || mesh == NULL) {
+        return false;
+    }
+    if (scene->procedural_mesh_count == scene->procedural_mesh_capacity) {
+        size_t next = scene->procedural_mesh_capacity == 0u ? 8u
+                                                            : scene->procedural_mesh_capacity * 2u;
+        TtSceneProceduralMesh *grown = realloc(scene->procedural_meshes, next * sizeof *grown);
+        if (grown == NULL) {
+            return false;
+        }
+        scene->procedural_meshes = grown;
+        scene->procedural_mesh_capacity = next;
+    }
+    size_t len = strlen(key);
+    char *copy = malloc(len + 1u);
+    if (copy == NULL) {
+        return false;
+    }
+    memcpy(copy, key, len + 1u);
+    TtSceneProceduralMesh *slot = &scene->procedural_meshes[scene->procedural_mesh_count++];
+    slot->key = copy;
+    slot->mesh = *mesh;
+    memset(mesh, 0, sizeof *mesh);
+    return true;
 }
 
 static char *dup_text(const char *text) {

@@ -1807,6 +1807,23 @@ static ToonMeshLookup get_or_load_mesh(TtToonRenderer *t, const char *raw_path,
             return TOON_MESH_READY;
         }
     }
+    if (raw_path[0] == '@') {
+        for (size_t i = 0; i < t->mesh_cache_count; ++i) {
+            if (strcmp(t->mesh_cache[i].path, raw_path) == 0) {
+                *out_index = (uint32_t)i;
+                remember_raw_path(t, raw_path, raw_hash, (int32_t)i);
+                return TOON_MESH_READY;
+            }
+        }
+        if (err != NULL && err_size > 0u) {
+            snprintf(err, err_size, "procedural mesh '%s' is not registered", raw_path);
+        }
+        if (t->skip_failed_meshes) {
+            remember_raw_path(t, raw_path, raw_hash, -1);
+            return TOON_MESH_SKIPPED;
+        }
+        return TOON_MESH_ERROR;
+    }
     char *resolved = resolve_mesh_path(t, raw_path);
     if (resolved == NULL) {
         set_err(err, err_size, "mesh component has an empty path");
@@ -1836,6 +1853,64 @@ static ToonMeshLookup get_or_load_mesh(TtToonRenderer *t, const char *raw_path,
     }
     free(resolved);
     return result;
+}
+
+bool tt_toon_renderer_register_mesh(TtToonRenderer *t, const char *key, const TtMeshData *data,
+                                    char *err, size_t err_size) {
+    if (key == NULL || key[0] == '\0' || data == NULL) {
+        set_err(err, err_size, "invalid procedural mesh registration");
+        return false;
+    }
+    uint32_t key_hash = hash_cstr(key);
+    for (size_t i = 0; i < t->mesh_cache_count; ++i) {
+        if (strcmp(t->mesh_cache[i].path, key) == 0) {
+            TtToonGpuMesh replacement;
+            if (!upload_mesh_to_gpu(t, key, data, &replacement, err, err_size)) {
+                return false;
+            }
+            release_gpu_mesh(&t->mesh_cache[i]);
+            t->mesh_cache[i] = replacement;
+            for (size_t r = 0; r < t->raw_path_count; ++r) {
+                if (t->raw_path_cache[r].hash == key_hash &&
+                    strcmp(t->raw_path_cache[r].raw_path, key) == 0) {
+                    t->raw_path_cache[r].mesh_index = (int32_t)i;
+                }
+            }
+            t->has_last_objects = false;
+            t->has_last_frame = false;
+            return true;
+        }
+    }
+    if (t->mesh_cache_count == t->mesh_cache_capacity) {
+        size_t next = t->mesh_cache_capacity == 0u ? 8u : t->mesh_cache_capacity * 2u;
+        TtToonGpuMesh *grown = realloc(t->mesh_cache, next * sizeof *grown);
+        if (grown == NULL) {
+            set_err(err, err_size, "out of memory growing GPU mesh cache");
+            return false;
+        }
+        t->mesh_cache = grown;
+        t->mesh_cache_capacity = next;
+    }
+    TtToonGpuMesh *slot = &t->mesh_cache[t->mesh_cache_count];
+    if (!upload_mesh_to_gpu(t, key, data, slot, err, err_size)) {
+        return false;
+    }
+    int32_t idx = (int32_t)t->mesh_cache_count;
+    t->mesh_cache_count += 1u;
+    bool updated = false;
+    for (size_t r = 0; r < t->raw_path_count; ++r) {
+        if (t->raw_path_cache[r].hash == key_hash &&
+            strcmp(t->raw_path_cache[r].raw_path, key) == 0) {
+            t->raw_path_cache[r].mesh_index = idx;
+            updated = true;
+        }
+    }
+    if (!updated) {
+        remember_raw_path(t, key, key_hash, idx);
+    }
+    t->has_last_objects = false;
+    t->has_last_frame = false;
+    return true;
 }
 
 static const TtTransform *transform_of(TtWorld *world, TtComponentId transform_id,

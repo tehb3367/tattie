@@ -173,6 +173,8 @@ void tt_toon_renderer_clear_style(TtToonRenderer *t);
 void tt_toon_renderer_set_base_path(TtToonRenderer *t, const char *scene_path);
 void tt_toon_renderer_clear_cache(TtToonRenderer *t);
 void tt_toon_renderer_set_skip_failed_meshes(TtToonRenderer *t, bool skip);
+bool tt_toon_renderer_register_mesh(TtToonRenderer *t, const char *key, const TtMeshData *data,
+                                    char *err, size_t err_size);
 bool tt_toon_renderer_encode(TtToonRenderer *t, WGPUCommandEncoder encoder,
                              WGPUTextureView color_target, WGPUTextureView depth_target,
                              uint32_t width, uint32_t height, TtWorld *world,

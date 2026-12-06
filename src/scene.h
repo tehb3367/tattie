@@ -6,18 +6,29 @@
 
 #include "diag.h"
 #include "ecs.h"
+#include "mesh.h"
 
 #define TT_SCENE_VERSION 1
+
+typedef struct TtSceneProceduralMesh {
+    char *key;
+    TtMeshData mesh;
+} TtSceneProceduralMesh;
 
 typedef struct TtScene {
     TtEntity *entities;
     size_t entity_count;
     char *style_path;
     char *source_path;
+    char *overrides_path;
+    TtSceneProceduralMesh *procedural_meshes;
+    size_t procedural_mesh_count;
+    size_t procedural_mesh_capacity;
 } TtScene;
 
 void tt_scene_init(TtScene *scene);
 void tt_scene_free(TtScene *scene);
+bool tt_scene_add_procedural_mesh(TtScene *scene, const char *key, TtMeshData *mesh);
 
 struct TtJsoncDoc;
 

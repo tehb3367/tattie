@@ -378,6 +378,11 @@ static bool render_shot(TtHeadless *run, TtEntity camera, const ShotOptions *opt
         return false;
     }
     tt_scene_renderer_set_base_path(&renderer, options->scene);
+    if (!tt_scene_renderer_sync_scene(&renderer, &run->scene, err, err_size)) {
+        tt_scene_renderer_release(&renderer);
+        tt_gpu_shutdown(&gpu);
+        return false;
+    }
     if (has_style && !tt_scene_renderer_set_style(&renderer, style, err, err_size)) {
         tt_scene_renderer_release(&renderer);
         tt_gpu_shutdown(&gpu);

@@ -888,6 +888,11 @@ static void run_shot(Results *results, TestResult *result, ShotReport *shot,
     }
     char err[SHOT_ERROR_CAPACITY];
     tt_scene_renderer_set_base_path(&ctx->renderer, file->scene_path);
+    if (!tt_scene_renderer_sync_scene(&ctx->renderer, &run->scene, err, sizeof err)) {
+        fail_shot(results, result, shot, format_text("cannot upload procedural meshes: %s", err),
+                  NULL);
+        return;
+    }
     const char *style_path = options->style != NULL
                                  ? options->style
                                  : (e->style_path != NULL

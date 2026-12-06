@@ -489,6 +489,20 @@ void tt_scene_renderer_set_skip_failed_meshes(TtSceneRenderer *r, bool skip) {
     tt_toon_renderer_set_skip_failed_meshes(&r->toon, skip);
 }
 
+bool tt_scene_renderer_sync_scene(TtSceneRenderer *r, const TtScene *scene, char *err,
+                                  size_t err_size) {
+    if (scene == NULL) {
+        return true;
+    }
+    for (size_t i = 0; i < scene->procedural_mesh_count; ++i) {
+        const TtSceneProceduralMesh *entry = &scene->procedural_meshes[i];
+        if (!tt_toon_renderer_register_mesh(&r->toon, entry->key, &entry->mesh, err, err_size)) {
+            return false;
+        }
+    }
+    return true;
+}
+
 static bool ensure_depth(TtSceneRenderer *r, uint32_t width, uint32_t height) {
     if (r->depth_view != NULL && r->depth_width == width && r->depth_height == height) {
         return true;
