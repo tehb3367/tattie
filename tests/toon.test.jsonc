@@ -1,0 +1,40 @@
+{
+  "version": 1,
+  "scene": "../scenes/toon_demo.jsonc",
+  "seed": 1,
+  "hz": 60,
+  "frames": 0,
+  "cases": [
+    {
+      "name": "street style with orbit camera",
+      "expect": [
+        { "entity": "mascot", "mesh.cast_shadow": true, "mesh.receive_shadow": true, "mesh.outline": true },
+        { "shot": "golden/toon-street.png", "camera": "orbit_cam", "size": [480, 270] }
+      ]
+    },
+    {
+      "name": "cosy style override on same scene",
+      "expect": [
+        { "shot": "golden/toon-cosy.png", "camera": "orbit_cam", "style": "../styles/cosy.style.jsonc", "size": [480, 270] }
+      ]
+    },
+    {
+      "name": "follow camera angle",
+      "expect": [
+        { "shot": "golden/toon-follow.png", "camera": "follow_cam", "size": [480, 270] }
+      ]
+    },
+    {
+      "name": "blob shadow mode only",
+      "expect": [
+        { "shot": "golden/toon-shadow-blob.png", "camera": "orbit_cam", "style": "styles/shadow_blob.style.jsonc", "size": [480, 270] }
+      ]
+    },
+    {
+      "name": "directional shadow map mode only",
+      "expect": [
+        { "shot": "golden/toon-shadow-map.png", "camera": "orbit_cam", "style": "styles/shadow_map.style.jsonc", "size": [480, 270] }
+      ]
+    }
+  ]
+}

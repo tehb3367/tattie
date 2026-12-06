@@ -91,6 +91,7 @@ add_executable(tattie
   src/cmd_triangle.c
   src/cmd_serve.c
   src/render_scene.c
+  src/render_toon.c
   src/offscreen.c
   src/png.c
   src/mesh.c

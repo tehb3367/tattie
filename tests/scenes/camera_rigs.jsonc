@@ -1,0 +1,67 @@
+{
+  "version": 1,
+  "entities": [
+    {
+      "name": "runner",
+      "transform": { "position": [0, 0, 0] },
+      "velocity": { "linear": [2, 0, 0] },
+      "mesh": {
+        "path": "../../assets/mascot.glb",
+        "cast_shadow": true,
+        "receive_shadow": true,
+        "outline": false
+      }
+    },
+    {
+      "name": "turntable_cam",
+      "camera": { "fov": 45, "near": 0.1, "far": 100 },
+      "orbit_camera": {
+        "target": [0, 1, 0],
+        "yaw": 0,
+        "pitch": 0,
+        "distance": 5,
+        "min_distance": 2,
+        "max_distance": 10,
+        "min_pitch": -45,
+        "max_pitch": 45,
+        "yaw_speed": 90
+      }
+    },
+    {
+      "name": "clamped_cam",
+      "camera": { "fov": 45, "near": 0.1, "far": 100 },
+      "orbit_camera": {
+        "target": [0, 0, 0],
+        "yaw": 0,
+        "pitch": 80,
+        "distance": 0.5,
+        "min_distance": 2,
+        "max_distance": 8,
+        "min_pitch": -30,
+        "max_pitch": 30
+      }
+    },
+    {
+      "name": "chase_cam",
+      "transform": { "position": [0, 2, 4] },
+      "camera": { "fov": 50, "near": 0.1, "far": 100 },
+      "follow_camera": {
+        "target_entity": "runner",
+        "offset": [0, 2, 4],
+        "look_offset": [0, 1, 0],
+        "damping": 6
+      }
+    },
+    {
+      "name": "snap_cam",
+      "transform": { "position": [0, 2, 4] },
+      "camera": { "fov": 50, "near": 0.1, "far": 100 },
+      "follow_camera": {
+        "target_entity": "runner",
+        "offset": [0, 2, 4],
+        "look_offset": [0, 1, 0],
+        "damping": 0
+      }
+    }
+  ]
+}

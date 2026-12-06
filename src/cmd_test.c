@@ -18,6 +18,7 @@
 #include "png.h"
 #include "render_scene.h"
 #include "schema.h"
+#include "style.h"
 #include "test_file.h"
 #include "world_state.h"
 
@@ -85,6 +86,7 @@ typedef struct TestResult {
 typedef struct TestOptions {
     bool visual;
     bool update;
+    const char *style;
 } TestOptions;
 
 typedef struct VisualContext {
@@ -401,6 +403,10 @@ static char *field_json(const TtFieldDesc *field, const void *data) {
         text_json_string(&text, s, len);
         return text_take(&text);
     }
+    if (field->type == TT_FIELD_BOOL) {
+        text_puts(&text, tt_schema_field_bool(field, data) ? "true" : "false");
+        return text_take(&text);
+    }
     size_t count = tt_schema_field_float_count(field);
     text_puts(&text, count > 1u ? "[" : "");
     for (size_t i = 0; i < count; ++i) {
@@ -441,6 +447,15 @@ static void check_field_value(Results *results, TestResult *result, const TtExpe
         const char *want = tt_schema_field_string(field, expected, &want_len);
         const char *have = tt_schema_field_string(field, data, &have_len);
         if (want_len != have_len || memcmp(want, have, want_len) != 0) {
+            fail_expectation(results, result, e,
+                             format_text("'%.*s' %s differs", (int)e->entity_len, e->entity,
+                                         e->label),
+                             NULL, field_json(field, data));
+        }
+    } else if (field->type == TT_FIELD_BOOL) {
+        bool want = tt_schema_field_bool(field, expected);
+        bool have = tt_schema_field_bool(field, data);
+        if (want != have) {
             fail_expectation(results, result, e,
                              format_text("'%.*s' %s differs", (int)e->entity_len, e->entity,
                                          e->label),
@@ -852,8 +867,8 @@ static void compare_shot(Results *results, TestResult *result, ShotReport *shot,
 }
 
 static void run_shot(Results *results, TestResult *result, ShotReport *shot,
-                     const char *test_path, const TtTestCase *test_case, size_t shot_index,
-                     const TtExpectation *e, TtHeadless *run, VisualContext *ctx,
+                     const char *test_path, const TtTestFile *file, const TtTestCase *test_case,
+                     size_t shot_index, const TtExpectation *e, TtHeadless *run, VisualContext *ctx,
                      const TestOptions *options) {
     shot->actual = diff_output_path(test_path, test_case, shot_index, "actual");
     shot->diff = diff_output_path(test_path, test_case, shot_index, "diff");
@@ -871,8 +886,34 @@ static void run_shot(Results *results, TestResult *result, ShotReport *shot,
                             "Dawn can see"));
         return;
     }
-    TtImage image;
     char err[SHOT_ERROR_CAPACITY];
+    tt_scene_renderer_set_base_path(&ctx->renderer, file->scene_path);
+    const char *style_path = options->style != NULL
+                                 ? options->style
+                                 : (e->style_path != NULL
+                                        ? e->style_path
+                                        : (file->style_path != NULL ? file->style_path
+                                                                    : run->scene.style_path));
+    if (style_path != NULL) {
+        TtStyle style;
+        TtDiagnostics style_diags;
+        tt_diag_init(&style_diags);
+        if (!tt_style_load_file(style_path, &style, &style_diags)) {
+            const char *msg = style_diags.count > 0u ? style_diags.items[0].message : "invalid style";
+            fail_shot(results, result, shot,
+                      format_text("cannot load style '%s': %s", style_path, msg), NULL);
+            tt_diag_free(&style_diags);
+            return;
+        }
+        tt_diag_free(&style_diags);
+        if (!tt_scene_renderer_set_style(&ctx->renderer, &style, err, sizeof err)) {
+            fail_shot(results, result, shot, format_text("cannot apply style: %s", err), NULL);
+            return;
+        }
+    } else {
+        tt_scene_renderer_clear_style(&ctx->renderer);
+    }
+    TtImage image;
     if (!tt_offscreen_render(&ctx->gpu, &ctx->renderer, run->world, camera, e->width, e->height,
                              &image, err, sizeof err)) {
         fail_shot(results, result, shot, format_text("cannot render the shot: %s", err), NULL);
@@ -885,8 +926,9 @@ static void run_shot(Results *results, TestResult *result, ShotReport *shot,
 #endif
 
 static void check_shot(Results *results, TestResult *result, const char *test_path,
-                       const TtTestCase *test_case, size_t shot_index, const TtExpectation *e,
-                       TtHeadless *run, VisualContext *ctx, const TestOptions *options) {
+                       const TtTestFile *file, const TtTestCase *test_case, size_t shot_index,
+                       const TtExpectation *e, TtHeadless *run, VisualContext *ctx,
+                       const TestOptions *options) {
     ShotReport *shot = push_shot(results, result, e);
     if (shot == NULL || results->out_of_memory) {
         return;
@@ -897,9 +939,10 @@ static void check_shot(Results *results, TestResult *result, const char *test_pa
         return;
     }
 #if !defined(TATTIE_PLATFORM_WEB)
-    run_shot(results, result, shot, test_path, test_case, shot_index, e, run, ctx, options);
+    run_shot(results, result, shot, test_path, file, test_case, shot_index, e, run, ctx, options);
 #else
     (void)test_path;
+    (void)file;
     (void)shot_index;
     (void)ctx;
 #endif
@@ -931,7 +974,8 @@ static void run_case(Results *results, const char *path, const TtTestFile *file,
         for (size_t i = 0; i < test_case->expectation_count; ++i) {
             const TtExpectation *e = &test_case->expectations[i];
             if (e->kind == TT_EXPECT_SHOT) {
-                check_shot(results, result, path, test_case, shot_index++, e, &run, ctx, options);
+                check_shot(results, result, path, file, test_case, shot_index++, e, &run, ctx,
+                           options);
                 continue;
             }
             result->checks += 1u;
@@ -1237,7 +1281,7 @@ static void add_directory_errors(Results *results, const TtDiagnostics *diags) {
 }
 
 int tt_cmd_test(int argc, char **argv, bool json_mode) {
-    TestOptions options = {false, false};
+    TestOptions options = {false, false, NULL};
     TtPathList targets;
     tt_path_list_init(&targets);
     bool paths_only = false;
@@ -1259,11 +1303,23 @@ int tt_cmd_test(int argc, char **argv, bool json_mode) {
             options.update = true;
             continue;
         }
+        if (!paths_only && strcmp(arg, "--style") == 0) {
+            if (options.style != NULL) {
+                tt_path_list_free(&targets);
+                return tt_cli_usage_error(json_mode, "test", "option --style given more than once");
+            }
+            if (i + 1 >= argc || argv[i + 1][0] == '\0') {
+                tt_path_list_free(&targets);
+                return tt_cli_usage_error(json_mode, "test", "--style expects a style file path");
+            }
+            options.style = argv[++i];
+            continue;
+        }
         if (!paths_only && arg[0] == '-' && arg[1] != '\0') {
             tt_path_list_free(&targets);
             return tt_cli_usage_error(json_mode, "test",
                                       "unknown option for test: '%s' (expected paths, --visual, "
-                                      "--update, --json)",
+                                      "--update, --style <path>, --json)",
                                       arg);
         }
         if (tt_fs_path_kind(arg) != TT_PATH_DIRECTORY &&

@@ -10,8 +10,8 @@
 #include "viewer.h"
 
 #define VIEW_USAGE                                                                                 \
-    "usage: tattie view <scene> [--cam <name>] [--size <W>x<H>] [--frames <n>] [--seed <u64>] "   \
-    "[--hz <ticks/sec>] [--socket <path> | --no-ctl] [--json]"
+    "usage: tattie view <scene> [--cam <name>] [--style <path>] [--size <W>x<H>] [--frames <n>] " \
+    "[--seed <u64>] [--hz <ticks/sec>] [--socket <path> | --no-ctl] [--json]"
 #define VIEW_DEFAULT_WIDTH 960
 #define VIEW_DEFAULT_HEIGHT 540
 #define VIEW_MAX_WINDOW 16384u
@@ -97,6 +97,7 @@ int tt_cmd_view(int argc, char **argv, bool json_mode) {
     TtViewOptions options = {
         .scene_path = NULL,
         .camera = NULL,
+        .style_path = NULL,
         .seed = TT_HEADLESS_DEFAULT_SEED,
         .hz = TT_SIM_DEFAULT_TICKS_PER_SECOND,
         .width = VIEW_DEFAULT_WIDTH,
@@ -106,7 +107,7 @@ int tt_cmd_view(int argc, char **argv, bool json_mode) {
         .watch = true,
         .json_mode = json_mode,
     };
-    bool seen[6] = {false, false, false, false, false, false};
+    bool seen[7] = {false, false, false, false, false, false, false};
     bool no_ctl = false;
     bool paths_only = false;
     const char *socket_arg = NULL;
@@ -129,6 +130,16 @@ int tt_cmd_view(int argc, char **argv, bool json_mode) {
                 return tt_cli_usage_error(json_mode, "view", "--cam expects an entity name");
             }
             options.camera = value;
+            continue;
+        }
+        if (!paths_only && strcmp(arg, "--style") == 0) {
+            if ((rc = need_value(argc, argv, &i, json_mode, &seen[6], &value)) != TT_EXIT_OK) {
+                return rc;
+            }
+            if (value[0] == '\0') {
+                return tt_cli_usage_error(json_mode, "view", "--style expects a style file path");
+            }
+            options.style_path = value;
             continue;
         }
         if (!paths_only && strcmp(arg, "--size") == 0) {

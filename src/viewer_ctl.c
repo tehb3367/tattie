@@ -228,6 +228,12 @@ static bool cmd_status(TtViewer *viewer, CtlRequest *req) {
     TtStrBuf *out = req->out;
     tt_sb_append(out, ",\"scene\":");
     tt_sb_append_json_string(out, viewer->options.scene_path);
+    tt_sb_append(out, ",\"style\":");
+    if (viewer->active_style_path != NULL) {
+        tt_sb_append_json_string(out, viewer->active_style_path);
+    } else {
+        tt_sb_append(out, "null");
+    }
     tt_sb_appendf(out, ",\"pid\":%ld", current_pid());
     append_frame(viewer, out);
     tt_sb_appendf(out, ",\"rendered_frames\":%llu,\"fps\":%.1f,\"seed\":%llu,\"hz\":%u",
@@ -436,6 +442,43 @@ static bool cmd_step(TtViewer *viewer, CtlRequest *req) {
     return true;
 }
 
+static bool cmd_style(TtViewer *viewer, CtlRequest *req) {
+    static const char *const keys[] = {"path", "clear"};
+    const char *path = NULL;
+    if (!check_keys(req, keys, 2u) || !get_string(req, "path", CTL_MAX_PATH, &path)) {
+        return false;
+    }
+    const TtJsoncValue *clear_val = tt_jsonc_get(req->root, "clear");
+    if (clear_val != NULL && (clear_val->kind != TT_JSONC_BOOL || !clear_val->as.boolean)) {
+        return fail(req, "'clear' must be true when given");
+    }
+    if (path != NULL && clear_val != NULL) {
+        return fail(req, "give only one of 'path' or 'clear'");
+    }
+    if (path != NULL || clear_val != NULL) {
+        TtDiagnostics diags;
+        tt_diag_init(&diags);
+        bool ok = tt_viewer_set_style(viewer, clear_val != NULL ? NULL : path, &diags);
+        if (!ok) {
+            fail_diags(req, &diags, "style '%s' has %zu %s; keeping last good style",
+                       path != NULL ? path : "", diags.error_count,
+                       diags.error_count == 1u ? "error" : "errors");
+            tt_diag_free(&diags);
+            return false;
+        }
+        tt_diag_free(&diags);
+    }
+    begin_ok(req);
+    tt_sb_append(req->out, ",\"style\":");
+    if (viewer->active_style_path != NULL) {
+        tt_sb_append_json_string(req->out, viewer->active_style_path);
+    } else {
+        tt_sb_append(req->out, "null");
+    }
+    tt_sb_append(req->out, "}");
+    return true;
+}
+
 static bool cmd_quit(TtViewer *viewer, CtlRequest *req) {
     (void)viewer;
     if (!check_keys(req, NULL, 0u)) {
@@ -463,8 +506,8 @@ static void handle_request(TtViewer *viewer, const char *line, size_t len, CtlRe
                cmd->as.string.len > 32u || strlen(cmd->as.string.data) != cmd->as.string.len) {
         fail(req, "a request needs a \"cmd\" string");
     } else {
-        static const char *const names[] = {"status", "reload", "screenshot", "camera", "spawn",
-                                            "pause",  "resume", "step",       "quit"};
+        static const char *const names[] = {"status", "reload", "screenshot", "camera", "style",
+                                            "spawn",  "pause",  "resume",     "step",   "quit"};
         const char *name = cmd->as.string.data;
         req->cmd = NULL;
         for (size_t i = 0; i < sizeof names / sizeof names[0]; ++i) {
@@ -473,8 +516,8 @@ static void handle_request(TtViewer *viewer, const char *line, size_t len, CtlRe
             }
         }
         if (req->cmd == NULL) {
-            fail(req, "unknown command '%s'; commands: status, reload, screenshot, camera, spawn, "
-                      "pause, resume, step, quit",
+            fail(req, "unknown command '%s'; commands: status, reload, screenshot, camera, style, "
+                      "spawn, pause, resume, step, quit",
                  name);
         } else if (strcmp(req->cmd, "status") == 0) {
             cmd_status(viewer, req);
@@ -484,6 +527,8 @@ static void handle_request(TtViewer *viewer, const char *line, size_t len, CtlRe
             cmd_screenshot(viewer, req);
         } else if (strcmp(req->cmd, "camera") == 0) {
             cmd_camera(viewer, req);
+        } else if (strcmp(req->cmd, "style") == 0) {
+            cmd_style(viewer, req);
         } else if (strcmp(req->cmd, "spawn") == 0) {
             cmd_spawn(viewer, req);
         } else if (strcmp(req->cmd, "pause") == 0) {

@@ -17,10 +17,11 @@
 #include "platform.h"
 #include "png.h"
 #include "render_scene.h"
+#include "style.h"
 
 #define SHOT_USAGE                                                                                 \
-    "usage: tattie shot <scene> [--cam <name>] [-o <out.png>] [--size <W>x<H>] [--frames <n>] "   \
-    "[--seed <u64>] [--hz <ticks/sec>] [--json]"
+    "usage: tattie shot <scene> [--cam <name>] [--style <path>] [-o <out.png>] [--size <W>x<H>] " \
+    "[--frames <n>] [--seed <u64>] [--hz <ticks/sec>] [--json]"
 #define SHOT_DEFAULT_WIDTH 960u
 #define SHOT_DEFAULT_HEIGHT 540u
 #define SHOT_DIR "build/shots"
@@ -29,6 +30,7 @@
 typedef struct ShotOptions {
     const char *scene;
     const char *camera;
+    const char *style;
     const char *output;
     uint64_t frames;
     uint64_t seed;
@@ -216,6 +218,17 @@ static int parse_options(int argc, char **argv, bool json_mode, ShotOptions *opt
             options->hz = (uint32_t)hz;
             continue;
         }
+        if (!paths_only && strcmp(arg, "--style") == 0) {
+            if ((rc = once(&seen[6], arg, json_mode)) != TT_EXIT_OK ||
+                (rc = option_value(argc, argv, &i, json_mode, &value)) != TT_EXIT_OK) {
+                return rc;
+            }
+            if (value[0] == '\0') {
+                return tt_cli_usage_error(json_mode, "shot", "--style expects a style file path");
+            }
+            options->style = value;
+            continue;
+        }
         if (!paths_only && arg[0] == '-' && arg[1] != '\0') {
             return tt_cli_usage_error(json_mode, "shot", "unknown option for shot: '%s' (%s)", arg,
                                       SHOT_USAGE);
@@ -349,8 +362,8 @@ static bool resolve_camera(TtHeadless *run, const ShotOptions *options, TtDiagno
 }
 
 static bool render_shot(TtHeadless *run, TtEntity camera, const ShotOptions *options,
-                        TtGpuAdapterSummary *summary, bool *have_summary, uint32_t *objects,
-                        char *err, size_t err_size) {
+                        bool has_style, const TtStyle *style, TtGpuAdapterSummary *summary,
+                        bool *have_summary, uint32_t *objects, char *err, size_t err_size) {
     TtGpu gpu;
     if (!tt_gpu_create_instance(&gpu) || !tt_gpu_init_blocking(&gpu, NULL)) {
         snprintf(err, err_size, "%s", gpu.error);
@@ -361,6 +374,12 @@ static bool render_shot(TtHeadless *run, TtEntity camera, const ShotOptions *opt
     TtSceneRenderer renderer;
     if (!tt_scene_renderer_init(&renderer, gpu.device, gpu.queue, TT_OFFSCREEN_FORMAT, err,
                                 err_size)) {
+        tt_gpu_shutdown(&gpu);
+        return false;
+    }
+    tt_scene_renderer_set_base_path(&renderer, options->scene);
+    if (has_style && !tt_scene_renderer_set_style(&renderer, style, err, err_size)) {
+        tt_scene_renderer_release(&renderer);
         tt_gpu_shutdown(&gpu);
         return false;
     }
@@ -404,13 +423,18 @@ static const char *adapter_name(const TtGpuAdapterSummary *summary, bool have_su
     return "unknown";
 }
 
-static void print_result(bool json_mode, const ShotOptions *options, const char *camera_name,
-                         const TtGpuAdapterSummary *summary, bool have_summary, uint32_t objects) {
+static void print_result(bool json_mode, const ShotOptions *options, const char *style_path,
+                         const char *camera_name, const TtGpuAdapterSummary *summary,
+                         bool have_summary, uint32_t objects) {
     const char *adapter = adapter_name(summary, have_summary);
     const char *backend = have_summary ? summary->backend : "undefined";
     if (json_mode) {
         fputs("{\"ok\":true,\"command\":\"shot\",\"scene\":", stdout);
         tt_json_write_string(stdout, options->scene);
+        if (style_path != NULL) {
+            fputs(",\"style\":", stdout);
+            tt_json_write_string(stdout, style_path);
+        }
         fputs(",\"camera\":", stdout);
         tt_json_write_string(stdout, camera_name);
         printf(",\"frames\":%llu,\"seed\":%llu,\"hz\":%u,\"width\":%u,\"height\":%u,\"objects\":%u",
@@ -438,6 +462,7 @@ int tt_cmd_shot(int argc, char **argv, bool json_mode) {
     ShotOptions options = {
         .scene = NULL,
         .camera = NULL,
+        .style = NULL,
         .output = NULL,
         .frames = 0u,
         .seed = TT_HEADLESS_DEFAULT_SEED,
@@ -473,26 +498,40 @@ int tt_cmd_shot(int argc, char **argv, bool json_mode) {
     } else if (!resolve_camera(&run, &options, &diags, &camera)) {
         rc = report_diagnostics(json_mode, options.scene, &diags);
     } else {
-        tt_headless_step(&run, options.frames);
-        const char *camera_name = tt_scene_entity_name(run.world, camera);
-        char camera_copy[TT_NAME_CAPACITY];
-        snprintf(camera_copy, sizeof camera_copy, "%s", camera_name != NULL ? camera_name : "");
-        TtGpuAdapterSummary summary;
-        memset(&summary, 0, sizeof summary);
-        bool have_summary = false;
-        uint32_t objects = 0u;
-        char err[SHOT_ERROR_CAPACITY];
-        err[0] = '\0';
-        if (!tt_entity_is_alive(run.world, camera)) {
-            tt_cli_error(json_mode, "shot", "camera '%s' was destroyed during the %llu frames",
-                         camera_copy, (unsigned long long)options.frames);
-            rc = TT_EXIT_FAILURE;
-        } else if (!render_shot(&run, camera, &options, &summary, &have_summary, &objects, err,
-                                sizeof err)) {
-            tt_cli_error(json_mode, "shot", "%s", err[0] != '\0' ? err : "rendering failed");
-            rc = TT_EXIT_FAILURE;
-        } else {
-            print_result(json_mode, &options, camera_copy, &summary, have_summary, objects);
+        const char *style_path = options.style != NULL ? options.style : run.scene.style_path;
+        TtStyle style;
+        tt_style_default(&style);
+        bool has_style = false;
+        if (style_path != NULL) {
+            if (!tt_style_load_file(style_path, &style, &diags)) {
+                rc = report_diagnostics(json_mode, style_path, &diags);
+            } else {
+                has_style = true;
+            }
+        }
+        if (rc == TT_EXIT_OK) {
+            tt_headless_step(&run, options.frames);
+            const char *camera_name = tt_scene_entity_name(run.world, camera);
+            char camera_copy[TT_NAME_CAPACITY];
+            snprintf(camera_copy, sizeof camera_copy, "%s", camera_name != NULL ? camera_name : "");
+            TtGpuAdapterSummary summary;
+            memset(&summary, 0, sizeof summary);
+            bool have_summary = false;
+            uint32_t objects = 0u;
+            char err[SHOT_ERROR_CAPACITY];
+            err[0] = '\0';
+            if (!tt_entity_is_alive(run.world, camera)) {
+                tt_cli_error(json_mode, "shot", "camera '%s' was destroyed during the %llu frames",
+                             camera_copy, (unsigned long long)options.frames);
+                rc = TT_EXIT_FAILURE;
+            } else if (!render_shot(&run, camera, &options, has_style, &style, &summary,
+                                    &have_summary, &objects, err, sizeof err)) {
+                tt_cli_error(json_mode, "shot", "%s", err[0] != '\0' ? err : "rendering failed");
+                rc = TT_EXIT_FAILURE;
+            } else {
+                print_result(json_mode, &options, style_path, camera_copy, &summary, have_summary,
+                             objects);
+            }
         }
     }
     tt_headless_free(&run);

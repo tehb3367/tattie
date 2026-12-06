@@ -9,7 +9,9 @@
 
 #include "components.h"
 #include "ecs.h"
+#include "render_toon.h"
 #include "scene.h"
+#include "style.h"
 
 #define TT_SCENE_DEPTH_FORMAT WGPUTextureFormat_Depth24Plus
 #define TT_SCENE_MESH_COUNT 3u
@@ -41,6 +43,7 @@ typedef struct TtSceneRenderer {
     uint32_t depth_width;
     uint32_t depth_height;
     uint32_t last_object_count;
+    TtToonRenderer toon;
 } TtSceneRenderer;
 
 typedef enum TtCameraLookup {
@@ -52,6 +55,11 @@ typedef enum TtCameraLookup {
 
 bool tt_scene_renderer_init(TtSceneRenderer *r, WGPUDevice device, WGPUQueue queue,
                             WGPUTextureFormat color_format, char *err, size_t err_size);
+bool tt_scene_renderer_set_style(TtSceneRenderer *r, const TtStyle *style, char *err,
+                                 size_t err_size);
+void tt_scene_renderer_clear_style(TtSceneRenderer *r);
+void tt_scene_renderer_set_base_path(TtSceneRenderer *r, const char *scene_path);
+void tt_scene_renderer_clear_cache(TtSceneRenderer *r);
 bool tt_scene_renderer_encode(TtSceneRenderer *r, WGPUCommandEncoder encoder,
                               WGPUTextureView target, uint32_t width, uint32_t height,
                               TtWorld *world, TtEntity camera, char *err, size_t err_size);

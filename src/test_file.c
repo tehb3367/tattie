@@ -10,6 +10,7 @@
 #include "render_scene.h"
 #include "scene.h"
 #include "sim.h"
+#include "style.h"
 
 #define MAX_FRAMES UINT64_C(4294967295)
 #define MAX_ENTITY_COUNT UINT64_C(4294967295)
@@ -31,12 +32,13 @@ typedef struct Parser {
     TtDiagnostics *diags;
 } Parser;
 
-static const char *const top_level_keys[] = {"version", "scene",     "seed", "hz",
-                                             "frames",  "tolerance", "cases"};
+static const char *const top_level_keys[] = {"version", "scene", "style",     "seed",
+                                             "hz",      "frames", "tolerance", "cases"};
 static const char *const case_keys[] = {"name", "seed", "hz", "frames", "tolerance", "expect"};
 static const char *const expectation_keys[] = {"entity", "alive", "entity_count", "hash",
                                                "tolerance", "shot"};
-static const char *const shot_keys[] = {"shot", "camera", "size", "threshold", "max_diff_ratio"};
+static const char *const shot_keys[] = {"shot",      "camera",         "style",
+                                        "size",      "threshold",      "max_diff_ratio"};
 
 static bool key_is(const TtJsoncMember *member, const char *key) {
     return strlen(key) == member->key_len && memcmp(member->key, key, member->key_len) == 0;
@@ -303,6 +305,7 @@ static void parse_shot_expectation(Parser *p, const TtJsoncValue *value, TtTestC
     expectation.label = "shot";
     bool ok = true;
     const TtJsoncValue *golden = NULL;
+    const TtJsoncValue *style = NULL;
     for (size_t i = 0; i < value->as.object.count; ++i) {
         const TtJsoncMember *member = &value->as.object.members[i];
         const TtJsoncValue *v = &member->value;
@@ -311,6 +314,19 @@ static void parse_shot_expectation(Parser *p, const TtJsoncValue *value, TtTestC
             expectation.col = member->key_col;
             golden = v;
             ok = read_golden(p, v) && ok;
+        } else if (key_is(member, "style")) {
+            if (v->kind == TT_JSONC_STRING && v->as.string.len > 0u &&
+                memchr(v->as.string.data, '\0', v->as.string.len) == NULL) {
+                style = v;
+                expectation.style_line = v->line;
+                expectation.style_col = v->col;
+            } else {
+                tt_diag_add(p->diags, TT_SEVERITY_ERROR, p->file, v->line, v->col,
+                            "expected 'style' to be a path to a style file");
+                tt_diag_hint(p->diags,
+                             "write it as \"style\": \"../styles/street.style.jsonc\"");
+                ok = false;
+            }
         } else if (key_is(member, "camera")) {
             if (v->kind == TT_JSONC_STRING && v->as.string.len > 0u &&
                 memchr(v->as.string.data, '\0', v->as.string.len) == NULL) {
@@ -363,9 +379,18 @@ static void parse_shot_expectation(Parser *p, const TtJsoncValue *value, TtTestC
         return;
     }
     expectation.golden_path = tt_path_resolve(p->file, golden->as.string.data);
+    if (style != NULL) {
+        expectation.style_path = tt_path_resolve(p->file, style->as.string.data);
+        if (expectation.style_path == NULL) {
+            free(expectation.golden_path);
+            p->diags->out_of_memory = true;
+            return;
+        }
+    }
     TtExpectation *slot = expectation.golden_path != NULL ? push_expectation(test_case) : NULL;
     if (slot == NULL) {
         free(expectation.golden_path);
+        free(expectation.style_path);
         p->diags->out_of_memory = true;
         return;
     }
@@ -633,6 +658,27 @@ static void read_scene(Parser *p, const TtJsoncValue *root, const TtJsoncValue *
     }
 }
 
+static void read_top_style(Parser *p, const TtJsoncValue *style, TtTestFile *out) {
+    if (style == NULL) {
+        return;
+    }
+    if (style->kind != TT_JSONC_STRING || style->as.string.len == 0u ||
+        memchr(style->as.string.data, '\0', style->as.string.len) != NULL) {
+        tt_diag_add(p->diags, TT_SEVERITY_ERROR, p->file, style->line, style->col,
+                    "expected 'style' to be a path to a style file");
+        tt_diag_hint(p->diags,
+                     "write it as \"style\": \"../styles/street.style.jsonc\" (relative to this "
+                     "file)");
+        return;
+    }
+    out->style_line = style->line;
+    out->style_col = style->col;
+    out->style_path = tt_path_resolve(p->file, style->as.string.data);
+    if (out->style_path == NULL) {
+        p->diags->out_of_memory = true;
+    }
+}
+
 static void hint_parse_error(TtDiagnostics *diags, const char *message) {
     if (strncmp(message, "expected ',' or ']'", 19) == 0) {
         tt_diag_hint(diags, "is a ',' missing after the previous array element?");
@@ -671,12 +717,13 @@ bool tt_test_file_load(const char *path, TtTestFile *out, TtDiagnostics *diags) 
     }
     check_version(&p, root, tt_jsonc_get(root, "version"));
     read_scene(&p, root, tt_jsonc_get(root, "scene"), out);
+    read_top_style(&p, tt_jsonc_get(root, "style"), out);
     Defaults defaults;
     memset(&defaults, 0, sizeof defaults);
     const TtJsoncValue *cases = NULL;
     for (size_t i = 0; i < root->as.object.count; ++i) {
         const TtJsoncMember *member = &root->as.object.members[i];
-        if (key_is(member, "version") || key_is(member, "scene")) {
+        if (key_is(member, "version") || key_is(member, "scene") || key_is(member, "style")) {
             continue;
         }
         if (key_is(member, "cases")) {
@@ -719,13 +766,38 @@ static void report_camera(const char *path, const TtExpectation *e, TtCameraLook
     }
 }
 
+static bool check_style_ref(const char *test_path, uint32_t line, uint32_t col,
+                            const char *style_path, TtDiagnostics *diags) {
+    if (style_path == NULL) {
+        return true;
+    }
+    TtStyle style;
+    TtDiagnostics style_diags;
+    tt_diag_init(&style_diags);
+    bool ok = tt_style_load_file(style_path, &style, &style_diags);
+    if (!ok) {
+        const TtDiagnostic *first = style_diags.count > 0u ? &style_diags.items[0] : NULL;
+        tt_diag_add(diags, TT_SEVERITY_ERROR, test_path, line, col, "style '%s' has %zu %s",
+                    style_path, style_diags.error_count,
+                    style_diags.error_count == 1u ? "error" : "errors");
+        if (first != NULL) {
+            tt_diag_hint(diags, "first: %s:%u:%u: %s", first->file, (unsigned int)first->line,
+                         (unsigned int)first->col, first->message);
+        }
+    }
+    tt_diag_free(&style_diags);
+    return ok;
+}
+
 static bool check_shots(const char *path, const TtTestFile *file, TtDiagnostics *diags) {
+    bool styles_ok = check_style_ref(path, file->style_line, file->style_col, file->style_path,
+                                     diags);
     size_t shots = 0u;
     for (size_t i = 0; i < file->case_count; ++i) {
         shots += file->cases[i].shot_count;
     }
     if (shots == 0u) {
-        return true;
+        return styles_ok;
     }
     TtWorld *world = tt_world_create();
     TtScene scene;
@@ -738,13 +810,16 @@ static bool check_shots(const char *path, const TtTestFile *file, TtDiagnostics 
     if (!loaded) {
         diags->out_of_memory = true;
     }
-    bool ok = loaded;
+    bool ok = loaded && styles_ok;
     for (size_t i = 0; loaded && i < file->case_count; ++i) {
         const TtTestCase *test_case = &file->cases[i];
         for (size_t j = 0; j < test_case->expectation_count; ++j) {
             const TtExpectation *e = &test_case->expectations[j];
             if (e->kind != TT_EXPECT_SHOT) {
                 continue;
+            }
+            if (!check_style_ref(path, e->style_line, e->style_col, e->style_path, diags)) {
+                ok = false;
             }
             TtEntity camera = TT_ENTITY_NULL;
             TtCameraLookup lookup = tt_scene_camera_lookup(world, &scene, e->camera, &camera);
@@ -808,11 +883,13 @@ void tt_test_file_free(TtTestFile *file) {
     for (size_t i = 0; i < file->case_count; ++i) {
         for (size_t e = 0; e < file->cases[i].expectation_count; ++e) {
             free(file->cases[i].expectations[e].golden_path);
+            free(file->cases[i].expectations[e].style_path);
         }
         free(file->cases[i].expectations);
     }
     free(file->cases);
     free(file->scene_path);
+    free(file->style_path);
     tt_jsonc_free(file->doc);
     free(file->source);
     memset(file, 0, sizeof *file);
