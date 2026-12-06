@@ -78,9 +78,18 @@ static size_t field_float_count(TtFieldType type) {
     case TT_FIELD_QUAT:
         return 4u;
     case TT_FIELD_STRING:
+    case TT_FIELD_BOOL:
         return 0u;
     }
     return 0u;
+}
+
+static bool *field_bool(const TtFieldDesc *field, void *data) {
+    return (bool *)(void *)((unsigned char *)data + field->offset);
+}
+
+static const bool *field_bool_const(const TtFieldDesc *field, const void *data) {
+    return (const bool *)(const void *)((const unsigned char *)data + field->offset);
 }
 
 static float *field_floats(const TtFieldDesc *field, void *data) {
@@ -111,6 +120,8 @@ void tt_schema_init_defaults(const TtComponentSchema *schema, void *data) {
             if (len < field->capacity) {
                 memcpy(field_chars(field, data), field->default_text, len);
             }
+        } else if (field->type == TT_FIELD_BOOL) {
+            *field_bool(field, data) = field->default_bool;
         }
     }
 }
@@ -164,6 +175,8 @@ static const char *type_description(TtFieldType type) {
         return "an array of 3 numbers (Euler XYZ degrees) or 4 numbers (quaternion x, y, z, w)";
     case TT_FIELD_STRING:
         return "a string";
+    case TT_FIELD_BOOL:
+        return "true or false";
     }
     return "a value";
 }
@@ -194,6 +207,9 @@ static void hint_field_form(TtDiagnostics *diags, const TtFieldDesc *field, cons
         } else {
             tt_diag_hint(diags, "write it as \"%s\": \"text\"", label);
         }
+        break;
+    case TT_FIELD_BOOL:
+        tt_diag_hint(diags, "write it as \"%s\": true or false", label);
         break;
     }
 }
@@ -385,6 +401,19 @@ static bool decode_string(const TtFieldDesc *field, const char *label, const TtJ
     return true;
 }
 
+static bool decode_bool(const TtFieldDesc *field, const char *label, const TtJsoncValue *value,
+                        void *data, const char *file, TtDiagnostics *diags) {
+    if (value->kind != TT_JSONC_BOOL) {
+        tt_diag_add(diags, TT_SEVERITY_ERROR, file, value->line, value->col,
+                    "expected '%s' to be %s, got %s", label, type_description(field->type),
+                    tt_jsonc_kind_name(value->kind));
+        hint_field_form(diags, field, label);
+        return false;
+    }
+    *field_bool(field, data) = value->as.boolean;
+    return true;
+}
+
 static bool decode_labeled(const TtFieldDesc *field, const char *label, const TtJsoncValue *value,
                            void *data, const char *file, TtDiagnostics *diags) {
     switch (field->type) {
@@ -396,6 +425,8 @@ static bool decode_labeled(const TtFieldDesc *field, const char *label, const Tt
         return decode_array(field, label, value, data, file, diags);
     case TT_FIELD_STRING:
         return decode_string(field, label, value, data, file, diags);
+    case TT_FIELD_BOOL:
+        return decode_bool(field, label, value, data, file, diags);
     }
     return false;
 }
@@ -535,6 +566,10 @@ const char *tt_schema_field_string(const TtFieldDesc *field, const void *data, s
     return field_chars_const(field, data);
 }
 
+bool tt_schema_field_bool(const TtFieldDesc *field, const void *data) {
+    return *field_bool_const(field, data);
+}
+
 double tt_schema_field_file_value(const TtFieldDesc *field, const void *data, size_t index) {
     return to_file_unit(field->unit, field_floats_const(field, data)[index]);
 }
@@ -542,6 +577,10 @@ double tt_schema_field_file_value(const TtFieldDesc *field, const void *data, si
 void tt_schema_write_field_json(FILE *out, const TtFieldDesc *field, const void *data) {
     if (field->type == TT_FIELD_STRING) {
         tt_json_write_string_n(out, field_chars_const(field, data), string_length(field, data));
+        return;
+    }
+    if (field->type == TT_FIELD_BOOL) {
+        fputs(*field_bool_const(field, data) ? "true" : "false", out);
         return;
     }
     const float *values = field_floats_const(field, data);
@@ -580,6 +619,10 @@ void tt_schema_write_component_json(FILE *out, const TtComponentSchema *schema, 
 void tt_schema_print_field_text(FILE *out, const TtFieldDesc *field, const void *data) {
     if (field->type == TT_FIELD_STRING) {
         tt_json_write_string_n(out, field_chars_const(field, data), string_length(field, data));
+        return;
+    }
+    if (field->type == TT_FIELD_BOOL) {
+        fputs(*field_bool_const(field, data) ? "true" : "false", out);
         return;
     }
     const float *values = field_floats_const(field, data);

@@ -1,0 +1,52 @@
+{
+  "version": 1,
+  "name": "cosy",
+  "palette": {
+    "sky": [0.74, 0.88, 0.96],
+    "cocoa": [0.34, 0.24, 0.20],
+    "meadow": [0.56, 0.80, 0.50],
+    "peach": [0.96, 0.72, 0.60],
+    "butter": [0.98, 0.90, 0.62],
+    "berry": [0.88, 0.54, 0.66],
+    "mint": [0.62, 0.86, 0.78],
+    "sand": [0.94, 0.86, 0.70],
+    "terracotta": [0.84, 0.52, 0.42],
+    "cream": [0.98, 0.95, 0.88]
+  },
+  "background": "sky",
+  "light": {
+    "direction": [-0.38, 0.84, 0.39],
+    "color": [1.0, 0.95, 0.84],
+    "ambient": [0.38, 0.35, 0.32],
+    "shadow_tint": [0.54, 0.48, 0.56]
+  },
+  "ramp": {
+    "filter": "linear",
+    "stops": [
+      [0.56, 0.50, 0.56],
+      [0.70, 0.66, 0.66],
+      [0.84, 0.81, 0.78],
+      [0.95, 0.93, 0.90],
+      [1.0, 0.99, 0.96]
+    ]
+  },
+  "rim": {
+    "color": [1.0, 0.96, 0.84],
+    "power": 4.0,
+    "strength": 0.28
+  },
+  "outline": {
+    "enabled": true,
+    "width": 0.012,
+    "color": "cocoa"
+  },
+  "shadow": {
+    "mode": "blob",
+    "blob_strength": 0.32,
+    "blob_softness": 0.60,
+    "blob_radius_scale": 1.15,
+    "map_resolution": 1024,
+    "map_bias": 0.0025,
+    "map_strength": 0.38
+  }
+}

@@ -14,7 +14,8 @@ typedef enum TtFieldType {
     TT_FIELD_VEC3,
     TT_FIELD_VEC4,
     TT_FIELD_QUAT,
-    TT_FIELD_STRING
+    TT_FIELD_STRING,
+    TT_FIELD_BOOL
 } TtFieldType;
 
 typedef enum TtFieldUnit {
@@ -30,6 +31,7 @@ typedef struct TtFieldDesc {
     size_t offset;
     size_t capacity;
     float default_value[4];
+    bool default_bool;
     const char *default_text;
     const char *const *choices;
     size_t choice_count;
@@ -80,6 +82,7 @@ void tt_schema_print_field_text(FILE *out, const TtFieldDesc *field, const void 
 size_t tt_schema_field_float_count(const TtFieldDesc *field);
 const float *tt_schema_field_floats(const TtFieldDesc *field, const void *data);
 const char *tt_schema_field_string(const TtFieldDesc *field, const void *data, size_t *out_len);
+bool tt_schema_field_bool(const TtFieldDesc *field, const void *data);
 double tt_schema_field_file_value(const TtFieldDesc *field, const void *data, size_t index);
 
 void tt_euler_degrees_to_quat_double(const double degrees[3], double out_xyzw[4]);

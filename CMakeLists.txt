@@ -63,6 +63,7 @@ add_executable(tattie
   src/schema.c
   src/scene.c
   src/scene_file.c
+  src/style.c
   src/cmd_build.c
   src/cmd_check.c
   src/cmd_inspect.c
@@ -140,10 +141,11 @@ if(EMSCRIPTEN)
   set(TATTIE_WEB_SHELL ${CMAKE_CURRENT_SOURCE_DIR}/web/shell.html)
   file(GLOB TATTIE_WEB_SCENES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/scenes/*.jsonc)
   file(GLOB_RECURSE TATTIE_WEB_ASSETS CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/assets/*)
+  file(GLOB TATTIE_WEB_STYLES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/styles/*.style.jsonc)
   set_target_properties(tattie PROPERTIES
     SUFFIX ".html"
     LINKER_LANGUAGE CXX
-    LINK_DEPENDS "${TATTIE_WEB_SHELL};${TATTIE_WEB_SCENES};${TATTIE_WEB_ASSETS}"
+    LINK_DEPENDS "${TATTIE_WEB_SHELL};${TATTIE_WEB_SCENES};${TATTIE_WEB_ASSETS};${TATTIE_WEB_STYLES}"
   )
   target_compile_options(tattie PRIVATE "--use-port=${TATTIE_EMDAWNWEBGPU_PORT}" "--use-port=sdl3")
   target_link_options(tattie PRIVATE
@@ -154,6 +156,7 @@ if(EMSCRIPTEN)
     "-sALLOW_MEMORY_GROWTH=1"
     "--embed-file=${CMAKE_CURRENT_SOURCE_DIR}/scenes@/scenes"
     "--embed-file=${CMAKE_CURRENT_SOURCE_DIR}/assets@/assets"
+    "--embed-file=${CMAKE_CURRENT_SOURCE_DIR}/styles@/styles"
   )
 else()
   target_link_libraries(tattie PRIVATE dawn::webgpu_dawn ${TATTIE_SDL3_TARGET})
