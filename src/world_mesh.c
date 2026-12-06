@@ -9,7 +9,7 @@
 
 #define WORLD_PI 3.14159265358979323846f
 #define TERRAIN_TEX_SIZE 256u
-#define WATER_TEX_SIZE 256u
+#define WATER_TEX_SIZE 512u
 #define WATER_GRID_RES 8u
 
 static float clamp01(float v) {
@@ -103,14 +103,14 @@ void tt_water_config_default(TtWaterConfig *cfg) {
     memset(cfg, 0, sizeof *cfg);
     cfg->enabled = true;
     cfg->level = 0.0f;
-    cfg->size = 240.0f;
-    cfg->color[0] = 0.24f;
-    cfg->color[1] = 0.68f;
+    cfg->size = 320.0f;
+    cfg->color[0] = 0.22f;
+    cfg->color[1] = 0.64f;
     cfg->color[2] = 0.86f;
-    cfg->foam_color[0] = 0.92f;
-    cfg->foam_color[1] = 0.98f;
+    cfg->foam_color[0] = 0.94f;
+    cfg->foam_color[1] = 0.99f;
     cfg->foam_color[2] = 1.00f;
-    cfg->foam_width = 0.55f;
+    cfg->foam_width = 0.65f;
 }
 
 bool tt_world_mesh_build_terrain(const TtHeightfield *hf, uint64_t seed, const TtTerrainConfig *cfg,
@@ -327,14 +327,14 @@ bool tt_world_mesh_build_water(const TtHeightfield *hf, uint64_t seed, const TtT
 
     uint64_t wave_seed = tt_rng_derive_seed(seed, 0x57415645ull);
     float shallow_col[3] = {
-        clamp01(water->color[0] * 0.72f + water->foam_color[0] * 0.28f),
-        clamp01(water->color[1] * 0.78f + water->foam_color[1] * 0.24f),
-        clamp01(water->color[2] * 0.80f + water->foam_color[2] * 0.20f),
+        clamp01(water->color[0] * 0.62f + water->foam_color[0] * 0.38f),
+        clamp01(water->color[1] * 0.68f + water->foam_color[1] * 0.32f),
+        clamp01(water->color[2] * 0.72f + water->foam_color[2] * 0.28f),
     };
     float deep_col[3] = {
-        clamp01(water->color[0] * 0.80f),
-        clamp01(water->color[1] * 0.86f),
-        clamp01(water->color[2] * 0.94f),
+        clamp01(water->color[0] * 0.66f),
+        clamp01(water->color[1] * 0.76f),
+        clamp01(water->color[2] * 0.90f),
     };
     float floor_h = cfg != NULL ? cfg->sea_floor : -3.5f;
     float foam_w = water->foam_width > 0.05f ? water->foam_width : 0.05f;
@@ -355,19 +355,20 @@ bool tt_world_mesh_build_water(const TtHeightfield *hf, uint64_t seed, const TtT
             float depth = water->level - h;
             float ripple = tt_fbm2d(wave_seed, x, z, 2u, 0.14f, 2.0f, 0.5f);
             float col[3];
-            float depth_band = smoothstepf(foam_w + 1.8f, foam_w + 0.2f, depth + (ripple - 0.5f) * 0.35f);
-            float mid_band = smoothstepf(foam_w + 4.0f, foam_w + 1.4f, depth);
+            float depth_band =
+                1.0f - smoothstepf(foam_w + 0.15f, foam_w + 1.9f, depth + (ripple - 0.5f) * 0.28f);
+            float mid_band = 1.0f - smoothstepf(foam_w + 1.4f, foam_w + 3.4f, depth);
             for (int k = 0; k < 3; ++k) {
                 float base_c = lerpf(deep_col[k], water->color[k], mid_band);
                 col[k] = lerpf(base_c, shallow_col[k], depth_band);
             }
 
-            float foam_edge = depth + (ripple - 0.5f) * foam_w * 0.45f;
-            float foam_t = 1.0f - smoothstepf(foam_w * 0.45f, foam_w * 1.05f, foam_edge);
-            if (depth < -0.25f) {
+            float foam_edge = depth + (ripple - 0.5f) * foam_w * 0.35f;
+            float foam_t = 1.0f - smoothstepf(foam_w * 0.48f, foam_w * 0.92f, foam_edge);
+            if (depth < -0.20f) {
                 foam_t = 0.0f;
             }
-            float wave_glint = smoothstepf(0.74f, 0.80f, ripple) * (1.0f - depth_band) * 0.28f;
+            float wave_glint = smoothstepf(0.75f, 0.81f, ripple) * (1.0f - depth_band) * 0.22f;
             float mix_foam = foam_t > wave_glint ? foam_t : wave_glint;
             for (int k = 0; k < 3; ++k) {
                 col[k] = lerpf(col[k], water->foam_color[k], mix_foam);

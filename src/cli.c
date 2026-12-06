@@ -31,11 +31,12 @@ static const Command commands[] = {
     {"serve", tt_cmd_serve},
     {"view", tt_cmd_view},
     {"ctl", tt_cmd_ctl},
+    {"world", tt_cmd_world},
 };
 
 static const char *const command_names[] = {"build", "check",    "inspect",  "run",
                                              "shot",  "test",     "agent",    "gpu-info",
-                                             "triangle", "serve", "view",  "ctl",
+                                             "triangle", "serve", "view",  "ctl", "world",
                                              "version", "help"};
 
 static void print_help(bool json_mode) {
@@ -92,6 +93,10 @@ static void print_help(bool json_mode) {
            "                                    --pos x,y,z --look-at x,y,z | --reset,\n"
            "                                    spawn '<entity json>', pause, resume,\n"
            "                                    step [n], quit\n"
+           "  world gen [--seed <u64>]          Generate or regenerate a procedural island\n"
+           "      [-o <out.world.jsonc>]        (.world.jsonc) with terrain, water, scatter\n"
+           "      [--size <f>] [--height <f>]   rules, aerial/orbit cameras, and preserved\n"
+           "      [--resolution <n>]            override layer\n"
            "  version                           Print engine version\n"
            "  help                              Show this help text\n"
            "\n"

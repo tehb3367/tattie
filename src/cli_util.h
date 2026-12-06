@@ -26,5 +26,6 @@ int tt_cmd_shot(int argc, char **argv, bool json_mode);
 int tt_cmd_serve(int argc, char **argv, bool json_mode);
 int tt_cmd_view(int argc, char **argv, bool json_mode);
 int tt_cmd_ctl(int argc, char **argv, bool json_mode);
+int tt_cmd_world(int argc, char **argv, bool json_mode);
 
 #endif

@@ -114,6 +114,7 @@ else()
     src/cmd_shot.c
     src/cmd_view.c
     src/cmd_ctl.c
+    src/cmd_world.c
     src/app_driver_native.c
     ${TATTIE_SKILL_LINES}
   )
@@ -183,6 +184,7 @@ if(EMSCRIPTEN)
     "--embed-file=${CMAKE_CURRENT_SOURCE_DIR}/scenes@/scenes"
     "--embed-file=${CMAKE_CURRENT_SOURCE_DIR}/assets@/assets"
     "--embed-file=${CMAKE_CURRENT_SOURCE_DIR}/styles@/styles"
+    "--embed-file=${CMAKE_CURRENT_SOURCE_DIR}/worlds@/worlds"
   )
 else()
   target_link_libraries(tattie PRIVATE dawn::webgpu_dawn ${TATTIE_SDL3_TARGET})
