@@ -21,16 +21,16 @@ Run everything from the repo root through the debug binary: `./build/debug/tatti
 | Command | Use it when |
 | --- | --- |
 | `tattie build [--release \| --web]` | You changed C, CMake or shader code. Configures and builds the `debug` preset by default; compiler errors come back as `file:line:col`. `--web` builds `build/web/tattie.html` with Emscripten, found via `emcmake` on `PATH`, `$EMSDK` or `~/emsdk`. |
-| `tattie check [path...]` | You edited any `.jsonc`. Validates scenes and test files (and the scene each test uses); directories are searched recursively (skipping `build/` and dot-directories); default `.`. |
-| `tattie inspect <scene> [--entity <name>]` | You need the resolved values: defaults filled in, rotations shown as a quaternion plus Euler degrees. |
+| `tattie check [path...]` | You edited any `.jsonc`, `.style.jsonc`, `.gltf` or `.glb`. Validates scenes, style files, test files, and glTF 2.0 meshes (including referenced styles, mesh paths, palette colors, and camera targets); directories are searched recursively (skipping `build/` and dot-directories); default `.`. |
+| `tattie inspect <scene \| style> [--entity <name>]` | You need the resolved values: defaults filled in, rotations shown as a quaternion plus Euler degrees, or parsed style fields for a `.style.jsonc` file. |
 | `tattie run <scene> --frames <n> [--seed <u64>] [--hz <ticks/sec>]` | You need the state after `n` fixed ticks (default 60 Hz). Headless and deterministic: prints the simulated time, a 16-hex-digit world `hash` and every live entity. `--input` replays are not available yet. |
-| `tattie shot <scene> [--cam <name>] [-o <out.png>] [--size <W>x<H>] [--frames <n>] [--seed <u64>] [--hz <n>]` | You changed how a scene looks (shapes, colours, transforms, cameras) or rendering code and need to see it. Renders one frame headless (no window) to a PNG, then Read the PNG. Defaults: the first entity with a `camera` in file order, 960x540, `build/shots/<scene>.png` (`build/shots/<scene>-<cam>.png` with `--cam`). `--frames` steps the simulation first, exactly like `run`. Same inputs give byte-identical PNGs on the same machine. `--json` prints the camera, size, shape count (`objects`), `output` path and GPU adapter. |
-| `tattie test [path...] [--visual [--update]]` | You changed behaviour or a scene that tests use. Runs the deterministic simulation tests: every `*.test.jsonc` under `tests/` by default. Prints PASS/FAIL per case with expected vs actual. Screenshot (`shot`) expectations are skipped (`SKIP`, counted, not a failure) unless you pass `--visual`, which also renders them headless and compares them with golden PNGs. `--update` (only with `--visual`) records missing or differing goldens. |
+| `tattie shot <scene> [--cam <name>] [--style <path>] [-o <out.png>] [--size <W>x<H>] [--frames <n>] [--seed <u64>] [--hz <n>]` | You changed how a scene looks (meshes, shapes, styles, colours, transforms, cameras) or rendering code and need to see it. Renders one frame headless (no window) to a PNG, then Read the PNG. Defaults: the first entity with a `camera` in file order, 960x540, `build/shots/<scene>.png` (`build/shots/<scene>-<cam>.png` with `--cam`). `--style` overrides the scene's `"style"` file. `--frames` steps the simulation first, exactly like `run`. Same inputs give byte-identical PNGs on the same machine. `--json` prints the camera, style, size, object count (`objects`), `output` path and GPU adapter. |
+| `tattie test [path...] [--visual [--update]] [--style <path>]` | You changed behaviour or a scene that tests use. Runs the deterministic simulation tests: every `*.test.jsonc` under `tests/` by default. Prints PASS/FAIL per case with expected vs actual. Screenshot (`shot`) expectations are skipped (`SKIP`, counted, not a failure) unless you pass `--visual`, which also renders them headless and compares them with golden PNGs. `--update` (only with `--visual`) records missing or differing goldens. `--style` overrides the style for visual shots. |
 | `tattie gpu-info` | You need to know which GPU, backend and limits WebGPU sees. Creates a headless device (no window); fails with a clear error if no adapter is available. |
 | `tattie triangle [--frames <n>]` | You changed GPU, surface or window code and need a native smoke test. Opens a window, draws the triangle, quits on Esc/close or after `n` presented frames; `--json` prints the adapter, surface format and pixel size, and frame count. Always pass `--frames` when running it yourself. |
-| `tattie serve [--port <n>] [--dir <path>]` | You need to look at the web build in a browser. Serves `build/web` on `http://127.0.0.1:<n>/` (default 8080, `0` picks a free port; `--json` prints the URL) and blocks until Ctrl-C, so run it in the background and stop it when done. The page runs the viewer on `scenes/demo.jsonc` (bundled into the build at link time, so rebuild with `--web` after editing it; no reload or `ctl` on the web). |
-| `tattie view <scene> [--cam <name>] [--size <W>x<H>] [--frames <n>] [--seed <u64>] [--hz <n>] [--socket <path> \| --no-ctl]` | A person wants to watch a scene live. Opens a window, runs the simulation in real time and reloads (sim back to frame 0, same seed) whenever the scene file changes; if the edit has errors it prints them as `file:line:col` on stderr, shows `ERROR` in the window title and keeps the last good scene until the file is fixed. It blocks until closed, so the user normally runs it in their own terminal; if you start it yourself, run it in the background (or pass `--frames <n>` to auto-quit) and close it with `tattie ctl quit`. Listens on `build/view.sock` for `ctl`; a second viewer in the same project fails with a clear error. |
-| `tattie ctl <command> [--socket <path>]` | A viewer is open and you need to see or drive it. Commands: `status` (scene, frame, fps, paused, camera, last reload result with diagnostics), `screenshot [-o <out.png>]` (renders exactly what the window shows, at its pixel size, through the same renderer; default `build/shots/<scene>-view.png`; Read the PNG it reports), `camera <entity>` / `camera --pos x,y,z --look-at x,y,z` / `camera --reset`, `spawn '<entity json>'` (or `spawn -` for stdin; validated like a scene entity, errors as `<spawn>:line:col`; lost on the next reload, so put permanent entities in the file), `reload`, `pause`, `resume`, `step [n]` (pauses, then advances n ticks), `quit`. Exit 1 with "no viewer is running" when nothing listens. |
+| `tattie serve [--port <n>] [--dir <path>]` | You need to look at the web build in a browser. Serves `build/web` on `http://127.0.0.1:<n>/` (default 8080, `0` picks a free port; `--json` prints the URL) and blocks until Ctrl-C, so run it in the background and stop it when done. The page runs the viewer with `scenes/`, `styles/`, and `assets/` bundled into the build at link time (rebuild with `--web` after editing them; no reload or `ctl` on the web). |
+| `tattie view <scene> [--cam <name>] [--style <path>] [--size <W>x<H>] [--frames <n>] [--seed <u64>] [--hz <n>] [--socket <path> \| --no-ctl]` | A person wants to watch a scene live. Opens a window, runs the simulation in real time and reloads whenever the scene file or active style file changes; if the edit has errors it prints them as `file:line:col` on stderr, shows `ERROR` in the window title and keeps the last good scene/style until fixed. Mouse drag/wheel and arrow/`+`/`-` orbit (`C` cycles cameras). It blocks until closed, so the user normally runs it in their own terminal; if you start it yourself, run it in the background (or pass `--frames <n>` to auto-quit) and close it with `tattie ctl quit`. Listens on `build/view.sock` for `ctl`; a second viewer in the same project fails with a clear error. |
+| `tattie ctl <command> [--socket <path>]` | A viewer is open and you need to see or drive it. Commands: `status` (scene, style, frame, fps, paused, camera, last reload result with diagnostics), `screenshot [-o <out.png>]` (renders exactly what the window shows, at its pixel size, through the same renderer; default `build/shots/<scene>-view.png`; Read the PNG it reports), `camera <entity>` / `camera --pos x,y,z --look-at x,y,z` / `camera --reset`, `style [<path> \| --clear]` (switches or clears the active style live), `spawn '<entity json>'` (or `spawn -` for stdin; validated like a scene entity, errors as `<spawn>:line:col`; lost on the next reload, so put permanent entities in the file), `reload`, `pause`, `resume`, `step [n]` (pauses, then advances n ticks), `quit`. Exit 1 with "no viewer is running" when nothing listens. |
 | `tattie agent install [--force]` | Rewrites this skill and the tattie hooks in `.claude/settings.json` to match the binary. |
 
 ## Loop
@@ -66,7 +66,7 @@ JSONC: `//` and `/* */` comments and trailing commas are allowed; keys must be d
 }
 ```
 
-- `version` (required): must be `1`. `entities` (optional): array of objects.
+- `version` (required): must be `1`. `style` (optional): path to a `.style.jsonc` file (relative to the scene file) that enables the Phase 2 toon renderer. `entities` (optional): array of objects.
 - Each entity's keys are component names. An omitted component is absent; an omitted field takes its default.
 - `name` (required): string, 1 to 63 bytes, unique within the scene. Entities are referred to by name (`inspect --entity`, cameras).
 - `transform`:
@@ -79,11 +79,33 @@ JSONC: `//` and `/* */` comments and trailing commas are allowed; keys must be d
 - `shape` (drawn by `shot` and `view`; needs a `transform` to be placed, otherwise it sits at the origin):
   - `kind`: `"cube"` (default; 1 unit wide, centred), `"sphere"` (diameter 1, centred) or `"plane"` (1x1 in X and Z at y = 0, facing +Y; size it with `scale` x and z). Other strings are errors with a did-you-mean hint.
   - `color` `[r, g, b]`, each 0 to 1, sRGB like a colour picker (`[1, 1, 1]` white), default `[0.8, 0.8, 0.8]`.
+- `mesh` (glTF 2.0 `.gltf`/`.glb` model, e.g. `assets/mascot.glb`; triggers the toon renderer):
+  - `path` (required): path to a `.gltf` or `.glb` file (relative to the scene file or repo root).
+  - `color` `[r, g, b]` tint (0..1 sRGB, default `[1, 1, 1]`); `palette_color`: optional palette color name from the active style.
+  - `cast_shadow`, `receive_shadow`, `outline`: booleans, all default `true`.
 - `camera` (a viewpoint for `shot` and `view`; it looks down the entity's local -Z axis with +Y up, so with no rotation it faces -Z. `rotation: [-15, 0, 0]` tilts it 15 degrees down, `[0, 90, 0]` turns it to face -X):
   - `fov`: vertical field of view in degrees, 1 to 179, default 60.
   - `near`, `far`: clip distances, defaults 0.1 and 1000; `far` must be greater than `near`.
-- Rendering is a fixed preview look for now: sky-blue background, one sun from the upper left plus soft ambient light, no shadows or outlines yet (the toon renderer is Phase 2).
-- Numbers must fit a 32-bit float. `scenes/demo.jsonc` uses +Y as up.
+- `orbit_camera` (drives an entity's `transform` deterministically via `camera_rig`):
+  - `target` `[x, y, z]` (default `[0, 0, 0]`) or `target_entity` (optional entity name to track).
+  - `yaw` (deg, default 0), `pitch` (deg, default 20, positive = elevated looking down), `distance` (default 5), `min_distance` (0.5), `max_distance` (100), `min_pitch` (-85), `max_pitch` (85), `yaw_speed` (deg/s turntable rotation, default 0).
+- `follow_camera` (follows an entity deterministically via `camera_rig`):
+  - `target_entity` (required entity name), `offset` `[x, y, z]` (default `[0, 3, 6]`), `look_offset` `[x, y, z]` (default `[0, 1, 0]`), `damping` (default 8; 0 = instant snap).
+- Scenes without `"style"` or `mesh` use the Phase 1 preview look; scenes with `"style"` or `mesh` (or `--style <path>`) render with the Phase 2 toon renderer (1D ramp texture, Fresnel rim light, inverted-hull outlines, blob shadows, and PCF directional shadow map). See `scenes/toon_demo.jsonc`.
+- Numbers must fit a 32-bit float. Scenes use +Y as up.
+
+## Style files (`*.style.jsonc`, under `styles/`)
+
+Style files control the toon renderer look without editing scene geometry. Two presets ship in `styles/`: `styles/street.style.jsonc` (3 hard `nearest` shading bands, thick ink outlines, saturated palette, lime rim, combined blob+map shadows) and `styles/cosy.style.jsonc` (5-stop `linear` warm gradient, thin cocoa outlines, warm pastel palette, gentle rim, soft blob shadows).
+
+- `version` (required): `1`; `name`: style label.
+- `palette`: object mapping color names to `[r, g, b]` (0..1 sRGB). Color fields (`background`, `light.*`, `ramp.stops[]`, `rim.color`, `outline.color`) accept `[r, g, b]` or any defined palette name.
+- `background`: sky clear color.
+- `light`: `direction` `[x, y, z]` (toward the light, normalized on load), `color`, `ambient`, `shadow_tint`.
+- `ramp`: `filter` (`"nearest"` or `"linear"`), `stops` (2 to 16 RGB/RGBA/palette colors from shadow to highlight).
+- `rim`: `color`, `power` (0.1..64), `strength` (0..4).
+- `outline`: `enabled` (bool), `width` (0..1), `color`.
+- `shadow`: `mode` (`"none"`, `"blob"`, `"map"`, `"both"`), `blob_strength`, `blob_softness`, `blob_radius_scale`, `map_resolution` (64..4096), `map_bias`, `map_strength`.
 
 ## Test files (`*.test.jsonc`, under `tests/`)
 
@@ -108,7 +130,7 @@ JSONC: `//` and `/* */` comments and trailing commas are allowed; keys must be d
 - `scene` is relative to the test file. `seed`, `hz`, `frames` and `tolerance` can be set at the top level as defaults or per case; every case needs a `name`, `frames` and a non-empty `expect`.
 - Entity checks name an `entity` plus `"component.field": value` pairs (same units and forms as the scene file) and/or `"alive": true | false`. Numbers match within `tolerance` (a small default, printed in failures; it is in the field's units); rotations match within `tolerance` degrees of angle.
 - World checks go in their own object: `"entity_count": n` or `"hash": "<16 hex digits>"` (copy it from `tattie run <scene> --frames <n> --json`; any change to the simulation changes it).
-- Screenshot checks also go in their own object: `{ "shot": "golden/demo-start.png", "camera": "camera", "size": [480, 270], "threshold": 0.03, "max_diff_ratio": 0.001 }`. Only `shot` is required; the others show their defaults (`camera` defaults to the scene's first camera). The case's `seed`/`hz`/`frames` run first, so the shot shows the state after those frames.
+- Screenshot checks also go in their own object: `{ "shot": "golden/demo-start.png", "camera": "camera", "style": "../styles/street.style.jsonc", "size": [480, 270], "threshold": 0.03, "max_diff_ratio": 0.001 }`. Only `shot` is required; `style` is optional (can also be set at top level or per case) and overrides the scene's style. The case's `seed`/`hz`/`frames` run first, so the shot shows the state after those frames.
 
 ### Visual tests (`tattie test --visual`)
 

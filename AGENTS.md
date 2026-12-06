@@ -6,7 +6,7 @@ Read [docs/plan.md](docs/plan.md) for the full design and phase checklists.
 
 ## Current Phase
 
-**Phase 2: 3D basics and toon renderer** — glTF meshes and textures, orbit and follow cameras, ramp-based toon lighting with rim light, outlines, shadows, and the style file. Phases 0 and 1 are done on macOS and the web; the Windows build is still unverified.
+**Phase 3: Worlds** — procedural island terrain from layered noise, water plane, scatter rules for trees/rocks/flowers, world file format with override layer, and `tattie world gen`. Phases 0–2 are done on macOS and the web; the Windows build is still unverified.
 
 ## Hard Invariants
 

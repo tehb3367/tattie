@@ -162,12 +162,12 @@ The checklists for each phase follow.
 ### Phase 2: 3D basics and toon renderer
 
 - [x] cglm for vectors, matrices and quaternions (pulled in early for `shot` in Phase 1)
-- [ ] glTF mesh loading with cgltf, plus textures
-- [ ] Orbit and follow cameras, depth buffer
-- [ ] Toon lighting from a ramp texture, rim light
-- [ ] Outlines
-- [ ] Blob shadows, then a shadow map
-- [ ] Style file with ramp, outline settings and palette
+- [x] glTF mesh loading with cgltf, plus textures
+- [x] Orbit and follow cameras, depth buffer
+- [x] Toon lighting from a ramp texture, rim light
+- [x] Outlines
+- [x] Blob shadows, then a shadow map
+- [x] Style file with ramp, outline settings and palette
 
 **Done when** one glTF model renders in both art styles, switched only by editing the style file.
 

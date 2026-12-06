@@ -18,7 +18,7 @@ See [docs/plan.md](docs/plan.md) for the full vision, technical decisions, and p
 - **Windows:** MSVC or Clang, `cmake`, `ninja`, and `emsdk` for web builds
 - **Emscripten:** tested with emsdk 7.0.1 (Dawn's release notes list 5.0.6 for the pinned `emdawnwebgpu` package; 7.0.1 builds and runs it unchanged). `tattie build --web` finds it on its own: `emcmake` on `PATH`, else `$EMSDK/emsdk_env.sh`, else `~/emsdk/emsdk_env.sh` (`emsdk_env.bat` under `%EMSDK%` or `%USERPROFILE%\emsdk` on Windows).
 - **Dawn** is not installed by hand: the first configure downloads Google's prebuilt Dawn release (pinned version and SHA-256 in `cmake/dawn.cmake`) into `third_party/dawn/` and reuses it afterwards. Set `-DTATTIE_DAWN_ROOT=<dir>` to use a local Dawn install instead.
-- **cglm** (math, header-only) is fetched at configure time from its pinned release (version and SHA-256 in `cmake/cglm.cmake`) and included as a system header. **stb_image_write** and **stb_image** (PNG reading for visual tests) are vendored in `third_party/stb/` (pinned commit in `third_party/stb/PINNED`, license in `third_party/stb/LICENSE`).
+- **cglm** (math, header-only) is fetched at configure time from its pinned release (version and SHA-256 in `cmake/cglm.cmake`) and included as a system header. **cgltf** (glTF 2.0 loader) is vendored in `third_party/cgltf/` and **stb_image_write** / **stb_image** (PNG encoding and texture/image reading) are vendored in `third_party/stb/` (each with `PINNED` and `LICENSE`).
 - **SDL3** comes from an installed package when CMake can find one (`brew install sdl3` on macOS); otherwise the pinned SDL3 source release in `cmake/sdl3.cmake` is fetched and linked statically (always the case with `-DTATTIE_SDL3_FETCH=ON`).
 
 ## Quick Start
@@ -37,13 +37,15 @@ cmake --build --preset debug
 ./build/debug/tattie triangle              # Esc or close to quit
 ./build/debug/tattie triangle --frames 120 --json
 
-# Headless screenshot of a scene (no window): writes build/shots/demo.png
-./build/debug/tattie shot scenes/demo.jsonc
+# Headless screenshot of a scene (no window): writes build/shots/toon_demo.png
+./build/debug/tattie shot scenes/toon_demo.jsonc
+./build/debug/tattie shot scenes/toon_demo.jsonc --style styles/cosy.style.jsonc -o build/shots/toon-cosy.png
 
-# Live viewer: reloads when the scene file changes; drive it from another terminal
-./build/debug/tattie view scenes/demo.jsonc
+# Live viewer: reloads when the scene or style file changes; drive it from another terminal
+./build/debug/tattie view scenes/toon_demo.jsonc
 ./build/debug/tattie ctl status
-./build/debug/tattie ctl screenshot          # build/shots/demo-view.png
+./build/debug/tattie ctl style styles/cosy.style.jsonc
+./build/debug/tattie ctl screenshot          # build/shots/toon_demo-view.png
 ./build/debug/tattie ctl quit
 
 # Web build: the scene viewer in the browser (Chrome, Edge, Safari 26+)
@@ -55,7 +57,7 @@ emcmake cmake --preset web
 cmake --build --preset web
 ```
 
-The web page (`build/web/tattie.html` + `.js` + `.wasm`) has no command line: it runs the viewer on `scenes/demo.jsonc` (the `scenes/` directory is embedded into the build with `--embed-file`, so rebuild after editing it; no reload or `ctl` on the web) in a full-window canvas sized for `devicePixelRatio`, and shows a message instead if `navigator.gpu` is missing. Its HTML shell is `web/shell.html`. WebGPU needs a secure context, so open it over `http://127.0.0.1` or `localhost` (which `tattie serve` uses), not `file://`.
+The web page (`build/web/tattie.html` + `.js` + `.wasm`) has no command line: it runs the viewer on `scenes/demo.jsonc` (`scenes/`, `styles/`, and `assets/` are embedded into the build with `--embed-file`, so rebuild after editing them; no reload or `ctl` on the web) in a full-window canvas sized for `devicePixelRatio`, and shows a message instead if `navigator.gpu` is missing. Its HTML shell is `web/shell.html`. WebGPU needs a secure context, so open it over `http://127.0.0.1` or `localhost` (which `tattie serve` uses), not `file://`.
 
 ## Scenes
 
@@ -80,15 +82,19 @@ Scenes are JSONC files (comments and trailing commas allowed). Each entity is an
 }
 ```
 
+- `style` (optional top-level key): path to a `.style.jsonc` file (relative to the scene file) defining palette, 1D toon lighting ramp, rim light, outlines, and shadows (`styles/street.style.jsonc`, `styles/cosy.style.jsonc`).
 - `transform`: `position` and `scale` are `[x, y, z]`; `rotation` is Euler XYZ degrees `[x, y, z]` or a quaternion `[x, y, z, w]`. Missing fields default to identity.
 - `velocity`: `linear` in units per second, `angular` in degrees per second.
 - `shape`: `kind` is `"cube"` (default), `"sphere"` or `"plane"` (unit size, centred; the plane lies in XZ facing +Y); `color` is sRGB `[r, g, b]` in 0..1 (default `[0.8, 0.8, 0.8]`).
+- `mesh`: loads a glTF 2.0 `.gltf`/`.glb` model (e.g. `assets/mascot.glb`) with `path`, optional `color` tint `[r, g, b]` or `palette_color` name, plus `cast_shadow`, `receive_shadow`, and `outline` booleans (default `true`).
 - `camera`: looks down the entity's local -Z with +Y up; `fov` is the vertical field of view in degrees (1 to 179, default 60), `near`/`far` default to 0.1 and 1000.
+- `orbit_camera`: deterministic orbit rig (`target` or `target_entity`, `yaw`, `pitch`, `distance`, clamp limits, and `yaw_speed` turntable animation) updated by the `camera_rig` system.
+- `follow_camera`: deterministic follow rig (`target_entity`, `offset`, `look_offset`, `damping`) updated by the `camera_rig` system.
 
 ```sh
-./build/debug/tattie check                       # validate every *.jsonc under the current directory
-./build/debug/tattie check scenes/demo.jsonc     # file:line:col: error: ... plus a hint
-./build/debug/tattie inspect scenes/demo.jsonc --json
+./build/debug/tattie check                       # validate every *.jsonc, *.style.jsonc, *.gltf and *.glb
+./build/debug/tattie check scenes/toon_demo.jsonc
+./build/debug/tattie inspect styles/street.style.jsonc --json
 ./build/debug/tattie inspect scenes/demo.jsonc --entity spinner
 ```
 
@@ -102,9 +108,9 @@ Scenes are JSONC files (comments and trailing commas allowed). Each entity is an
 ./build/debug/tattie shot scenes/demo.jsonc -o build/shots/custom.png --seed 7
 ```
 
-- `--cam <name>` picks a camera entity (default: the first entity with a `camera` component in file order; unknown names list the cameras in the hint). The default output is `build/shots/<scene>.png`, or `build/shots/<scene>-<cam>.png` with `--cam`; directories are created as needed.
+- `--cam <name>` picks a camera entity (default: the first entity with a `camera` component in file order; unknown names list the cameras in the hint). `--style <path>` overrides the scene's `"style"` file. The default output is `build/shots/<scene>.png`, or `build/shots/<scene>-<cam>.png` with `--cam`; directories are created as needed.
 - `--json` prints `{"ok":true,"command":"shot","scene":...,"camera":...,"frames":...,"seed":...,"hz":...,"width":...,"height":...,"objects":...,"output":...,"adapter":...,"backend":...}`; GPU failures exit 1 with the WebGPU error message.
-- The renderer (`src/render_scene.c`) is a minimal preview: procedural cube, sphere and plane meshes, a depth buffer, one sun plus hemisphere ambient light, correct sRGB output for both sRGB and non-sRGB targets. It takes a world, a camera entity (or an explicit eye transform and lens) and any target texture view; `shot`, `view` and `ctl screenshot` all use it. The toon renderer replaces the lighting in Phase 2.
+- The renderer (`src/render_scene.c` + `src/render_toon.c`) supports both the Phase 1 preview path (for scenes with no style/mesh) and the Phase 2 WebGPU toon renderer: glTF 2.0 meshes and RGBA8 textures, depth buffer, 1D ramp texture (`nearest` or `linear`), Fresnel rim light, inverted-hull outlines, projected blob shadows, and a PCF directional shadow map. `shot`, `view` and `ctl screenshot` all share it.
 - Identical inputs give byte-identical PNGs on the same machine (debug and release); other GPUs may differ slightly, which is why `test --visual` compares with a perceptual tolerance.
 
 ## Live viewer
@@ -117,8 +123,8 @@ Scenes are JSONC files (comments and trailing commas allowed). Each entity is an
 ./build/debug/tattie view scenes/demo.jsonc --frames 120 --json --no-ctl   # smoke test
 ```
 
-- Reload: every 250 ms the viewer checks the scene file's size and modification time; when they change and the content differs, it reloads. A successful reload restarts the simulation at frame 0 with the same seed (entities spawned with `ctl spawn` are dropped, pause state is kept; the camera stays on the same camera entity, or keeps the orbit view if you moved it). An edit with errors prints the diagnostics as `file:line:col: error:` on stderr, adds `ERROR: n errors` to the window title and keeps showing the last good scene; fixing the file recovers automatically.
-- Controls: left drag orbits around a pivot in front of the camera, right drag (or Shift + left drag) pans, the wheel zooms, R returns to the scene camera, Space pauses, `.` steps one tick, F5 reloads, Esc quits.
+- Reload: every 250 ms the viewer checks the scene file and active style file for changes and reloads automatically. A successful scene reload restarts the simulation at frame 0 with the same seed (style-only reloads swap the style live without resetting the simulation). An edit with errors prints the diagnostics as `file:line:col: error:` on stderr, adds `ERROR: n errors` to the window title and keeps showing the last good scene/style; fixing the file recovers automatically.
+- Controls: left drag orbits (driving an active `orbit_camera` or free orbit), right drag (or Shift + left drag) pans, wheel and `+`/`-` zoom, arrow keys orbit, C cycles scene cameras, R returns to the scene camera, Space pauses, `.` steps one tick, F5 reloads, Esc quits.
 - `--frames <n>` quits after n rendered frames; `--json` prints `{"ok":true,"command":"view","scene":...,"camera":...,"rendered_frames":...,"sim_frame":...,"reloads":...,"reload_failures":...,"scene_ok":...}` on exit. A scene with errors at startup, or an unknown `--cam`, exits 1 with diagnostics like `shot`.
 
 ### Controlling the viewer: `tattie ctl`
@@ -130,6 +136,7 @@ The viewer listens on a Unix domain socket, `build/view.sock` in the project roo
 ./build/debug/tattie ctl screenshot -o build/shots/a.png   # what the window shows, at its pixel size
 ./build/debug/tattie ctl camera --pos 6,5,6 --look-at 0,0.5,0
 ./build/debug/tattie ctl camera camera              # back to a camera entity (or --reset)
+./build/debug/tattie ctl style styles/cosy.style.jsonc   # switch style live (or --clear)
 ./build/debug/tattie ctl spawn '{"name":"tower","transform":{"position":[-2,1.5,-2],"scale":[1,3,1]},"shape":{"kind":"cube"}}'
 ./build/debug/tattie ctl pause && ./build/debug/tattie ctl step 30 && ./build/debug/tattie ctl resume
 ./build/debug/tattie ctl reload
@@ -238,26 +245,37 @@ tattie/
 ├── web/
 │   └── shell.html      # Emscripten HTML shell: full-window #canvas, no-WebGPU message
 ├── third_party/
+│   ├── cgltf/          # Vendored cgltf.h (pinned release, LICENSE)
 │   └── stb/            # Vendored stb_image.h + stb_image_write.h (pinned commit, LICENSE)
+├── assets/
+│   └── mascot.glb      # Sample textured glTF 2.0 mascot model (generated by tools/gen_mascot.py)
+├── styles/
+│   ├── street.style.jsonc # Jet Set Radio inspired hard-band toon style preset
+│   └── cosy.style.jsonc   # Animal Crossing inspired soft warm toon style preset
 ├── scenes/
-│   └── demo.jsonc      # Example scene
+│   ├── demo.jsonc      # Phase 1 example scene
+│   └── toon_demo.jsonc # Phase 2 glTF toon showcase scene (orbit + follow cameras)
 ├── tests/
 │   ├── *.test.jsonc    # Deterministic simulation and screenshot tests (`tattie test`)
 │   ├── golden/         # Golden PNGs for `tattie test --visual`
-│   └── scenes/         # Scenes used only by tests
+│   ├── scenes/         # Scenes used only by tests
+│   └── styles/         # Style files used only by tests
 └── src/
     ├── main.c          # Entrypoint (web: runs `view scenes/demo.jsonc`, no CLI args)
     ├── cli.h / cli.c   # `tattie` CLI dispatch, help and version
     ├── cmd_*.c         # One file per subcommand (build, check, inspect, run, test, serve, ...)
     ├── agent/SKILL.md.in # Source of the Claude Code skill written by `tattie agent install`
     ├── scene.h / .c    # JSONC scene loader and validator
+    ├── style.h / .c    # JSONC style file loader, palette resolver and validator
+    ├── mesh.h / .c     # glTF 2.0 mesh and RGBA8 texture loader (cgltf + stb_image)
     ├── schema.h / .c   # Component field reflection (load, validate, dump)
     ├── detmath.h / .c  # Bit-reproducible sin/cos for simulation code
     ├── gpu.h / .c      # WebGPU instance/adapter/device init (async state machine, no SDL)
     ├── gpu_surface.h / .c     # Surface configure/acquire/present (no SDL)
     ├── gpu_surface_sdl.h / .c # SDL3 window -> WGPUSurface (Metal layer, HWND, canvas)
     ├── render_triangle.h / .c # Embedded WGSL triangle pipeline
-    ├── render_scene.h / .c    # Scene renderer: shapes from the ECS, depth, sun + ambient light
+    ├── render_scene.h / .c    # Scene renderer dispatch and Phase 1 preview path
+    ├── render_toon.h / .c     # WebGPU 3D toon renderer (ramp, rim, outlines, blob + shadow map)
     ├── offscreen.h / .c       # Headless render to a texture and readback (shot, visual tests)
     ├── png.h / .c             # Deterministic PNG encoding (stb_image_write) and reading (stb_image)
     ├── image_diff.h / .c      # Perceptual image diff with edge-shift tolerance (visual tests)
