@@ -66,6 +66,8 @@ add_executable(tattie
   src/mesh.c
   src/world_noise.c
   src/world_mesh.c
+  src/world_file.c
+  src/world_gen.c
   src/ipc.c
   src/file_stamp.c
   src/viewer.c
@@ -149,10 +151,11 @@ if(EMSCRIPTEN)
   file(GLOB TATTIE_WEB_SCENES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/scenes/*.jsonc)
   file(GLOB_RECURSE TATTIE_WEB_ASSETS CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/assets/*)
   file(GLOB TATTIE_WEB_STYLES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/styles/*.style.jsonc)
+  file(GLOB TATTIE_WEB_WORLDS CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/worlds/*.jsonc)
   set_target_properties(tattie PROPERTIES
     SUFFIX ".html"
     LINKER_LANGUAGE CXX
-    LINK_DEPENDS "${TATTIE_WEB_SHELL};${TATTIE_WEB_SCENES};${TATTIE_WEB_ASSETS};${TATTIE_WEB_STYLES}"
+    LINK_DEPENDS "${TATTIE_WEB_SHELL};${TATTIE_WEB_SCENES};${TATTIE_WEB_ASSETS};${TATTIE_WEB_STYLES};${TATTIE_WEB_WORLDS}"
   )
   target_compile_options(tattie PRIVATE
     -Oz

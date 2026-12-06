@@ -475,6 +475,15 @@ bool tt_viewer_reload(TtViewer *viewer, TtViewReloadTrigger trigger) {
     viewer->run = next;
     free(viewer->active_style_path);
     viewer->active_style_path = dup_str(style_path);
+    free(viewer->overrides_path);
+    viewer->overrides_path = dup_str(next->scene.overrides_path);
+    if (viewer->overrides_path != NULL) {
+        viewer->overrides_stamp = tt_file_stamp(viewer->overrides_path);
+        (void)read_hash(viewer->overrides_path, &viewer->overrides_hash);
+    } else {
+        memset(&viewer->overrides_stamp, 0, sizeof viewer->overrides_stamp);
+        viewer->overrides_hash = 0u;
+    }
     viewer->style = next_style;
     viewer->has_style = next_has_style;
     viewer->style_dirty = true;
@@ -524,6 +533,20 @@ static void poll_file(TtViewer *viewer) {
             (void)tt_viewer_reload(viewer, TT_VIEW_RELOAD_FILE);
             tt_viewer_update_title(viewer);
             return;
+        }
+    }
+    if (viewer->overrides_path != NULL) {
+        TtFileStamp ostamp = tt_file_stamp(viewer->overrides_path);
+        if (!tt_file_stamp_equal(&ostamp, &viewer->overrides_stamp)) {
+            uint64_t ohash = 0u;
+            if (ostamp.exists && read_hash(viewer->overrides_path, &ohash) &&
+                ohash == viewer->overrides_hash) {
+                viewer->overrides_stamp = ostamp;
+            } else {
+                (void)tt_viewer_reload(viewer, TT_VIEW_RELOAD_FILE);
+                tt_viewer_update_title(viewer);
+                return;
+            }
         }
     }
     if (viewer->active_style_path != NULL) {
@@ -958,6 +981,8 @@ static void cleanup(TtViewer *viewer) {
     viewer->style_override = NULL;
     free(viewer->active_style_path);
     viewer->active_style_path = NULL;
+    free(viewer->overrides_path);
+    viewer->overrides_path = NULL;
     free(viewer->failed_style_path);
     viewer->failed_style_path = NULL;
     free(viewer->socket_path);

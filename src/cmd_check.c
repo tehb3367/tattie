@@ -13,6 +13,7 @@
 #include "scene.h"
 #include "style.h"
 #include "test_file.h"
+#include "world_gen.h"
 
 #define TT_SCENE_EXTENSION ".jsonc"
 #define TT_GLTF_EXTENSION ".gltf"
@@ -125,6 +126,16 @@ static void check_file(const char *path, TtDiagnostics *diags) {
     }
     if (tt_path_has_extension(path, TT_STYLE_EXTENSION)) {
         (void)tt_style_load_file(path, NULL, diags);
+        return;
+    }
+    if (tt_is_world_path(path)) {
+        (void)tt_world_check_file(path, diags);
+        return;
+    }
+    if (tt_is_world_overrides_path(path)) {
+        TtWorldOverrides ov;
+        (void)tt_world_overrides_load_file(path, &ov, diags);
+        tt_world_overrides_free(&ov);
         return;
     }
     if (!tt_path_has_extension(path, TT_TEST_EXTENSION)) {

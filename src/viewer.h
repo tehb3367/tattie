@@ -84,6 +84,9 @@ typedef struct TtViewer {
     bool paused;
     TtFileStamp stamp;
     uint64_t content_hash;
+    char *overrides_path;
+    TtFileStamp overrides_stamp;
+    uint64_t overrides_hash;
     char *style_override;
     bool style_cleared;
     char *active_style_path;

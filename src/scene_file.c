@@ -7,6 +7,7 @@
 #include "fs.h"
 #include "jsonc.h"
 #include "style.h"
+#include "world_gen.h"
 
 #define CANNOT_READ_PREFIX "cannot read file: "
 
@@ -129,6 +130,9 @@ bool tt_scene_load_file(TtWorld *world, const char *path, TtScene *scene, TtDiag
     if (scene != NULL) {
         tt_scene_init(scene);
     }
+    if (tt_is_world_path(path)) {
+        return tt_world_load_file(world, path, scene, diags);
+    }
     char *data = NULL;
     size_t len = 0;
     char reason[256];
@@ -142,6 +146,9 @@ bool tt_scene_load_file(TtWorld *world, const char *path, TtScene *scene, TtDiag
 }
 
 bool tt_scene_check_file(const char *path, TtDiagnostics *diags) {
+    if (tt_is_world_path(path)) {
+        return tt_world_check_file(path, diags);
+    }
     char *data = NULL;
     size_t len = 0;
     char reason[256];
