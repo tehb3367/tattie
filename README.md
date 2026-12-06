@@ -37,9 +37,14 @@ cmake --build --preset debug
 ./build/debug/tattie triangle              # Esc or close to quit
 ./build/debug/tattie triangle --frames 120 --json
 
-# Headless screenshot of a scene (no window): writes build/shots/toon_demo.png
+# Headless screenshot of a scene or world (no window)
 ./build/debug/tattie shot scenes/toon_demo.jsonc
 ./build/debug/tattie shot scenes/toon_demo.jsonc --style styles/cosy.style.jsonc -o build/shots/toon-cosy.png
+
+# Generate a procedural island world (seed 42) and shoot from the aerial camera
+./build/debug/tattie world gen --seed 42
+./build/debug/tattie shot worlds/island.world.jsonc --cam aerial
+./build/debug/tattie shot worlds/island.world.jsonc --style styles/street.style.jsonc -o build/shots/island-street.png
 
 # Live viewer: reloads when the scene or style file changes; drive it from another terminal
 ./build/debug/tattie view scenes/toon_demo.jsonc
@@ -57,7 +62,7 @@ emcmake cmake --preset web
 cmake --build --preset web
 ```
 
-The web page (`build/web/tattie.html` + `.js` + `.wasm`) has no command line: it runs the viewer on `scenes/demo.jsonc` (`scenes/`, `styles/`, and `assets/` are embedded into the build with `--embed-file`, so rebuild after editing them; no reload or `ctl` on the web) in a full-window canvas sized for `devicePixelRatio`, and shows a message instead if `navigator.gpu` is missing. Its HTML shell is `web/shell.html`. WebGPU needs a secure context, so open it over `http://127.0.0.1` or `localhost` (which `tattie serve` uses), not `file://`.
+The web page (`build/web/tattie.html` + `.js` + `.wasm`) has no command line: it runs the viewer on `scenes/demo.jsonc` (`scenes/`, `styles/`, `assets/`, and `worlds/` are embedded into the build with `--embed-file`, so rebuild after editing them; no reload or `ctl` on the web) in a full-window canvas sized for `devicePixelRatio`, and shows a message instead if `navigator.gpu` is missing. Its HTML shell is `web/shell.html`. WebGPU needs a secure context, so open it over `http://127.0.0.1` or `localhost` (which `tattie serve` uses), not `file://`.
 
 ## Scenes
 

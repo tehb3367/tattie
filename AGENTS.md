@@ -6,7 +6,7 @@ Read [docs/plan.md](docs/plan.md) for the full design and phase checklists.
 
 ## Current Phase
 
-**Phase 3: Worlds** — procedural island terrain from layered noise, water plane, scatter rules for trees/rocks/flowers, world file format with override layer, and `tattie world gen`. Phases 0–2 are done on macOS and the web; the Windows build is still unverified.
+**Phase 4: Characters** — skeletal animation playback from a shared glTF humanoid skeleton, recipe-to-mesh character builder with rigid bone parenting, face textures and expressions, `tattie char new` / `tattie char sheet`, Nuklear builder panel, and terrain character controller. Phases 0–3 are done on macOS and the web; the Windows build is still unverified.
 
 ## Hard Invariants
 

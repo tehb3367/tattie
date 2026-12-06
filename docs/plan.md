@@ -173,11 +173,11 @@ The checklists for each phase follow.
 
 ### Phase 3: Worlds
 
-- [ ] Terrain mesh from layered noise
-- [ ] Island shape that falls off into the sea, plus a water plane
-- [ ] Scatter rules for trees, rocks and flowers
-- [ ] World file format: a seed, rules and a separate override layer
-- [ ] `engine world gen` and an aerial screenshot camera
+- [x] Terrain mesh from layered noise
+- [x] Island shape that falls off into the sea, plus a water plane
+- [x] Scatter rules for trees, rocks and flowers
+- [x] World file format: a seed, rules and a separate override layer
+- [x] `engine world gen` and an aerial screenshot camera
 
 **Done when** `engine world gen --seed 42` makes an island Claude can adjust and screenshot, and hand edits survive regeneration.
 
