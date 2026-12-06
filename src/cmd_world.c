@@ -26,6 +26,7 @@
 #define WORLD_DEFAULT_SEED 42u
 
 typedef struct WorldGenOptions {
+    bool has_seed;
     uint64_t seed;
     const char *output;
     const char *name;
@@ -193,6 +194,7 @@ static int parse_gen_options(int argc, char **argv, bool json_mode, WorldGenOpti
                                           "--seed expects an unsigned 64-bit integer, got '%s'",
                                           val);
             }
+            opt->has_seed = true;
             continue;
         }
         if (strcmp(arg, "-o") == 0 || strcmp(arg, "--output") == 0) {
@@ -326,31 +328,20 @@ static int run_world_gen(int argc, char **argv, bool json_mode) {
             tt_world_spec_free(&spec);
             return rc;
         }
-        if (opt.name == NULL && existing.name[0] != '\0') {
-            snprintf(spec.name, sizeof spec.name, "%s", existing.name);
+        tt_world_spec_free(&spec);
+        spec = existing;
+        if (opt.has_seed) {
+            spec.seed = opt.seed;
         }
-        if (opt.style == NULL && existing.style_path != NULL && existing.style_path[0] != '\0') {
-            free(spec.style_path);
-            spec.style_path = dup_str(existing.style_path);
+        if (opt.reset_overrides) {
+            tt_world_overrides_free(&spec.overrides);
+            free(spec.overrides_file);
+            spec.overrides_file = NULL;
+        } else {
+            preserved_overrides = !tt_world_overrides_is_empty(&spec.overrides) ||
+                                  (opt.overrides_file == NULL && spec.overrides_file != NULL &&
+                                   spec.overrides_file[0] != '\0');
         }
-        if (!opt.reset_overrides) {
-            if (!tt_world_overrides_is_empty(&existing.overrides)) {
-                if (!tt_world_overrides_copy(&spec.overrides, &existing.overrides)) {
-                    tt_world_spec_free(&existing);
-                    tt_world_spec_free(&spec);
-                    tt_diag_free(&diags);
-                    tt_cli_error(json_mode, "world", "out of memory preserving overrides");
-                    return TT_EXIT_FAILURE;
-                }
-                preserved_overrides = true;
-            }
-            if (opt.overrides_file == NULL && existing.overrides_file != NULL &&
-                existing.overrides_file[0] != '\0') {
-                spec.overrides_file = dup_str(existing.overrides_file);
-                preserved_overrides = true;
-            }
-        }
-        tt_world_spec_free(&existing);
     }
 
     if (opt.name != NULL) {

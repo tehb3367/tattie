@@ -207,3 +207,53 @@ void tt_sincos_degrees(double degrees, double *out_sin, double *out_cos) {
     int quadrant = ((int)quarter_turns % 4 + 4) % 4;
     quadrant_sincos(radians, (unsigned int)quadrant, out_sin, out_cos);
 }
+
+static double det_log2(double x) {
+    int exponent = 0;
+    double m = frexp(x, &exponent);
+    if (m < 0x1.6a09e667f3bcdp-1) {
+        m *= 2.0;
+        exponent -= 1;
+    }
+    double s = (m - 1.0) / (m + 1.0);
+    double z = s * s;
+    double series = 1.0 / 19.0;
+    for (int k = 17; k >= 1; k -= 2) {
+        series = series * z + 1.0 / (double)k;
+    }
+    return (double)exponent + 2.0 * s * series * 0x1.71547652b82fep0;
+}
+
+static double det_exp2(double t) {
+    if (t > 1024.0) {
+        return HUGE_VAL;
+    }
+    if (t < -1100.0) {
+        return 0.0;
+    }
+    double n = floor(t);
+    double f = (t - n) * 0x1.62e42fefa39efp-1;
+    double term = 1.0;
+    double sum = 1.0;
+    for (int k = 1; k <= 18; ++k) {
+        term = term * f / (double)k;
+        sum += term;
+    }
+    return ldexp(sum, (int)n);
+}
+
+float tt_powf(float base, float exponent) {
+    if (exponent == 0.0f || base == 1.0f) {
+        return 1.0f;
+    }
+    if (isnan(base) || isnan(exponent) || isinf(base) || isinf(exponent)) {
+        return quiet_nan_float();
+    }
+    if (base == 0.0f) {
+        return exponent > 0.0f ? 0.0f : (float)HUGE_VAL;
+    }
+    if (base < 0.0f) {
+        return quiet_nan_float();
+    }
+    return (float)det_exp2((double)exponent * det_log2((double)base));
+}

@@ -9,7 +9,7 @@
       "name": "separate override layer applies height tweaks, moves, removes, and adds props",
       "expect": [
         { "entity_count": 306 },
-        { "hash": "ec1354c3bc9d71c5" },
+        { "hash": "24a86580a7413f14" },
         { "entity": "rocks_0", "alive": false },
         {
           "entity": "trees_0",

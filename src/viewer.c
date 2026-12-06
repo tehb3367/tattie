@@ -543,6 +543,7 @@ static void poll_file(TtViewer *viewer) {
                 ohash == viewer->overrides_hash) {
                 viewer->overrides_stamp = ostamp;
             } else {
+                viewer->overrides_stamp = ostamp;
                 (void)tt_viewer_reload(viewer, TT_VIEW_RELOAD_FILE);
                 tt_viewer_update_title(viewer);
                 return;

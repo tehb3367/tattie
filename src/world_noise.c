@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "detmath.h"
 #include "rng.h"
 
 static float clamp01(float v) {
@@ -128,7 +129,7 @@ float tt_island_height_eval(uint64_t seed, const TtTerrainConfig *cfg, float x, 
     float dist = sqrtf(x * x + z * z) / radius;
     float warped_dist = dist + (coast_warp - 0.5f) * 0.34f;
     float radial = clamp01(1.0f - smoothstepf(0.08f, 1.0f, warped_dist));
-    float mask = powf(radial, cfg->island_falloff * 0.55f);
+    float mask = tt_powf(radial, cfg->island_falloff * 0.55f);
 
     float edge_dist = sqrtf(x * x + z * z) / half;
     float edge_guard = 1.0f - smoothstepf(0.86f, 0.99f, edge_dist);
@@ -141,9 +142,10 @@ float tt_island_height_eval(uint64_t seed, const TtTerrainConfig *cfg, float x, 
     float terrain_shape = 0.72f * fbm + 0.28f * (ridge * ridge);
 
     float shore_curve = smoothstepf(0.06f, 0.30f, mask);
-    float hill_curve = powf(mask, 1.25f);
-    float elevation =
-        cfg->sea_level + cfg->height_scale * (0.14f * shore_curve + 0.86f * terrain_shape * hill_curve);
+    float hill_curve = tt_powf(mask, 1.25f);
+    float elevation = cfg->sea_level +
+                      cfg->height_scale *
+                          (0.14f * shore_curve + 0.86f * terrain_shape * hill_curve);
     float underwater = smoothstepf(0.0f, 0.16f, mask);
     return cfg->sea_floor + (elevation - cfg->sea_floor) * underwater;
 }

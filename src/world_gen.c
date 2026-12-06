@@ -636,7 +636,7 @@ bool tt_world_build(const TtWorldSpec *spec, const char *source_path, TtWorld *w
             grid_head[cell_idx] = (int32_t)placed;
 
             char prop_id[TT_NAME_CAPACITY];
-            snprintf(prop_id, sizeof prop_id, "%s_%zu", rule->name, placed);
+            snprintf(prop_id, sizeof prop_id, "%s_%u", rule->name, (unsigned int)a);
             placed += 1u;
             stats.scattered_count += 1u;
 
