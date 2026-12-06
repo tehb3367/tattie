@@ -467,6 +467,10 @@ void tt_scene_renderer_clear_cache(TtSceneRenderer *r) {
     tt_toon_renderer_clear_cache(&r->toon);
 }
 
+void tt_scene_renderer_set_skip_failed_meshes(TtSceneRenderer *r, bool skip) {
+    tt_toon_renderer_set_skip_failed_meshes(&r->toon, skip);
+}
+
 static bool ensure_depth(TtSceneRenderer *r, uint32_t width, uint32_t height) {
     if (r->depth_view != NULL && r->depth_width == width && r->depth_height == height) {
         return true;

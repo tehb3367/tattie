@@ -85,7 +85,10 @@ typedef struct TtViewer {
     TtFileStamp stamp;
     uint64_t content_hash;
     char *style_override;
+    bool style_cleared;
     char *active_style_path;
+    char *failed_style_path;
+    TtFileStamp failed_style_stamp;
     bool has_style;
     TtStyle style;
     bool style_dirty;

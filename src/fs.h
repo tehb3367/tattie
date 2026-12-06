@@ -26,6 +26,7 @@ bool tt_fs_collect_files(const char *dir, const char *extension, TtPathList *out
                          TtDiagnostics *diags);
 bool tt_path_has_extension(const char *path, const char *extension);
 char *tt_path_resolve(const char *base_file, const char *relative);
+char *tt_path_resolve_asset(const char *base_file, const char *relative);
 
 void tt_path_list_init(TtPathList *list);
 void tt_path_list_free(TtPathList *list);

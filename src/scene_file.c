@@ -10,27 +10,6 @@
 
 #define CANNOT_READ_PREFIX "cannot read file: "
 
-static char *resolve_reference(const char *scene_path, const char *relative) {
-    char *resolved = tt_path_resolve(scene_path, relative);
-    if (resolved == NULL) {
-        return NULL;
-    }
-    if (tt_fs_path_kind(resolved) == TT_PATH_FILE) {
-        return resolved;
-    }
-    if (relative[0] != '.' && relative[0] != '/' && relative[0] != '\\' &&
-        tt_fs_path_kind(relative) == TT_PATH_FILE) {
-        free(resolved);
-        size_t len = strlen(relative);
-        char *copy = malloc(len + 1u);
-        if (copy != NULL) {
-            memcpy(copy, relative, len + 1u);
-        }
-        return copy;
-    }
-    return resolved;
-}
-
 static bool check_style_ref(const char *scene_path, const TtJsoncValue *style_val,
                             TtStyle *out_style, bool *out_loaded, TtDiagnostics *diags) {
     *out_loaded = false;
@@ -39,7 +18,7 @@ static bool check_style_ref(const char *scene_path, const TtJsoncValue *style_va
         memchr(style_val->as.string.data, '\0', style_val->as.string.len) != NULL) {
         return true;
     }
-    char *resolved = resolve_reference(scene_path, style_val->as.string.data);
+    char *resolved = tt_path_resolve_asset(scene_path, style_val->as.string.data);
     if (resolved == NULL) {
         diags->out_of_memory = true;
         return false;
@@ -101,7 +80,7 @@ static bool check_mesh_refs(const char *scene_path, const TtJsoncValue *entities
                             "mesh path '%s' must end in .gltf or .glb", raw);
                 tt_diag_hint(diags, "use a glTF 2.0 model such as \"assets/mascot.glb\"");
             } else {
-                char *resolved = resolve_reference(scene_path, raw);
+                char *resolved = tt_path_resolve_asset(scene_path, raw);
                 if (resolved == NULL) {
                     diags->out_of_memory = true;
                     return false;

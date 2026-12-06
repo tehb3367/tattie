@@ -162,6 +162,24 @@ char *tt_path_resolve(const char *base_file, const char *relative) {
     return path;
 }
 
+char *tt_path_resolve_asset(const char *base_file, const char *relative) {
+    char *resolved = tt_path_resolve(base_file != NULL ? base_file : "", relative);
+    if (resolved == NULL || tt_fs_path_kind(resolved) == TT_PATH_FILE) {
+        return resolved;
+    }
+    if (relative[0] != '.' && !is_absolute_path(relative) &&
+        tt_fs_path_kind(relative) == TT_PATH_FILE) {
+        size_t len = strlen(relative);
+        char *copy = malloc(len + 1u);
+        if (copy != NULL) {
+            memcpy(copy, relative, len + 1u);
+            free(resolved);
+            return copy;
+        }
+    }
+    return resolved;
+}
+
 static void set_error(char *err, size_t err_size, const char *message) {
     if (err != NULL && err_size > 0u) {
         snprintf(err, err_size, "%s", message);

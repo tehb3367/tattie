@@ -486,6 +486,49 @@ bool tt_scene_load_buffer(TtWorld *world, const char *file, const char *src, siz
     return ok;
 }
 
+static void check_spawn_target(SceneBuild *build, TtWorld *world, const TtScene *scene,
+                               const TtJsoncValue *entity_val, const char *component_name,
+                               const char *target_name) {
+    if (target_name == NULL || target_name[0] == '\0') {
+        return;
+    }
+    if (build->name_count == 1u && strcmp(build->names[0].name, target_name) == 0) {
+        return;
+    }
+    if (tt_scene_find_entity(world, scene, target_name) != TT_ENTITY_NULL) {
+        return;
+    }
+    const TtJsoncValue *comp = tt_jsonc_get(entity_val, component_name);
+    const TtJsoncValue *field = comp != NULL ? tt_jsonc_get(comp, "target_entity") : NULL;
+    const TtJsoncValue *where = field != NULL ? field : (comp != NULL ? comp : entity_val);
+    build->ok = false;
+    tt_diag_add(build->diags, TT_SEVERITY_ERROR, build->file, where->line, where->col,
+                "%s 'target_entity' references unknown entity '%s'", component_name, target_name);
+    tt_diag_hint(build->diags, "spawn '%s' first or name an entity already in the scene",
+                 target_name);
+}
+
+static void validate_spawn_targets(SceneBuild *build, TtWorld *world, const TtScene *scene) {
+    const TtComponentSchema *orbit_schema =
+        tt_schema_find(TT_ORBIT_CAMERA_COMPONENT, strlen(TT_ORBIT_CAMERA_COMPONENT));
+    const TtComponentSchema *follow_schema =
+        tt_schema_find(TT_FOLLOW_CAMERA_COMPONENT, strlen(TT_FOLLOW_CAMERA_COMPONENT));
+    if (orbit_schema != NULL) {
+        const TtOrbitCamera *orbit = build->slots[orbit_schema - tt_schema_at(0)];
+        if (orbit != NULL) {
+            check_spawn_target(build, world, scene, build->entity_values[0],
+                               TT_ORBIT_CAMERA_COMPONENT, orbit->target_entity);
+        }
+    }
+    if (follow_schema != NULL) {
+        const TtFollowCamera *follow = build->slots[follow_schema - tt_schema_at(0)];
+        if (follow != NULL) {
+            check_spawn_target(build, world, scene, build->entity_values[0],
+                               TT_FOLLOW_CAMERA_COMPONENT, follow->target_entity);
+        }
+    }
+}
+
 bool tt_scene_spawn_buffer(TtWorld *world, TtScene *scene, const char *file, const char *src,
                            size_t len, TtEntity *out_entity, TtDiagnostics *diags) {
     *out_entity = TT_ENTITY_NULL;
@@ -519,6 +562,9 @@ bool tt_scene_spawn_buffer(TtWorld *world, TtScene *scene, const char *file, con
         tt_diag_add(diags, TT_SEVERITY_ERROR, file, name_record.line, name_record.col,
                     "an entity named '%s' already exists in the scene", name_record.name);
         tt_diag_hint(diags, "entity names must be unique; pick another name");
+    }
+    if (build.ok) {
+        validate_spawn_targets(&build, world, scene);
     }
     TtScene spawned;
     tt_scene_init(&spawned);

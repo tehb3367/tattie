@@ -61,7 +61,9 @@ typedef struct TtToonRenderer {
     WGPUBindGroupLayout shadow_frame_layout;
     WGPURenderPipeline toon_pipeline;
     WGPURenderPipeline toon_double_sided_pipeline;
+    WGPURenderPipeline toon_mirrored_pipeline;
     WGPURenderPipeline outline_pipeline;
+    WGPURenderPipeline outline_mirrored_pipeline;
     WGPURenderPipeline shadow_pipeline;
     WGPUBuffer builtin_vb;
     WGPUBuffer builtin_ib;
@@ -92,6 +94,10 @@ typedef struct TtToonRenderer {
     TtToonGpuMesh *mesh_cache;
     size_t mesh_cache_count;
     size_t mesh_cache_capacity;
+    char **failed_mesh_paths;
+    size_t failed_mesh_count;
+    size_t failed_mesh_capacity;
+    bool skip_failed_meshes;
     bool has_style;
     TtStyle style;
     char base_path[TT_TOON_BASE_PATH_CAPACITY];
@@ -104,6 +110,7 @@ bool tt_toon_renderer_set_style(TtToonRenderer *t, const TtStyle *style, char *e
 void tt_toon_renderer_clear_style(TtToonRenderer *t);
 void tt_toon_renderer_set_base_path(TtToonRenderer *t, const char *scene_path);
 void tt_toon_renderer_clear_cache(TtToonRenderer *t);
+void tt_toon_renderer_set_skip_failed_meshes(TtToonRenderer *t, bool skip);
 bool tt_toon_renderer_encode(TtToonRenderer *t, WGPUCommandEncoder encoder,
                              WGPUTextureView color_target, WGPUTextureView depth_target,
                              uint32_t width, uint32_t height, TtWorld *world,

@@ -57,27 +57,6 @@ static bool add_target(const char *path, TtPathList *files, TtDiagnostics *diags
     return tt_path_list_push(files, path);
 }
 
-static char *resolve_mesh_ref(const char *scene_path, const char *relative) {
-    char *resolved = tt_path_resolve(scene_path, relative);
-    if (resolved == NULL) {
-        return NULL;
-    }
-    if (tt_fs_path_kind(resolved) == TT_PATH_FILE) {
-        return resolved;
-    }
-    if (relative[0] != '.' && relative[0] != '/' && relative[0] != '\\' &&
-        tt_fs_path_kind(relative) == TT_PATH_FILE) {
-        free(resolved);
-        size_t len = strlen(relative);
-        char *copy = malloc(len + 1u);
-        if (copy != NULL) {
-            memcpy(copy, relative, len + 1u);
-        }
-        return copy;
-    }
-    return resolved;
-}
-
 static void check_scene_meshes(const char *scene_path, TtDiagnostics *diags) {
     char *data = NULL;
     size_t len = 0u;
@@ -111,7 +90,7 @@ static void check_scene_meshes(const char *scene_path, TtDiagnostics *diags) {
                 !is_mesh_path(mesh_path->as.string.data)) {
                 continue;
             }
-            char *resolved = resolve_mesh_ref(scene_path, mesh_path->as.string.data);
+            char *resolved = tt_path_resolve_asset(scene_path, mesh_path->as.string.data);
             if (resolved == NULL) {
                 diags->out_of_memory = true;
                 break;

@@ -342,8 +342,12 @@ static bool read_hash(const char *path, uint64_t *hash) {
 static void sync_renderer_style(TtViewer *viewer, TtSceneRenderer *renderer) {
     tt_scene_renderer_set_base_path(renderer, viewer->options.scene_path);
     if (viewer->has_style) {
-        char ignored[256];
-        (void)tt_scene_renderer_set_style(renderer, &viewer->style, ignored, sizeof ignored);
+        char err[256];
+        if (!tt_scene_renderer_set_style(renderer, &viewer->style, err, sizeof err)) {
+            fprintf(stderr, "view: could not apply style %s: %s; keeping last good style\n",
+                    viewer->active_style_path != NULL ? viewer->active_style_path : "(default)",
+                    err);
+        }
     } else {
         tt_scene_renderer_clear_style(renderer);
     }
@@ -363,6 +367,9 @@ static bool load_style_path(const char *path, TtStyle *out, bool *has_style, TtD
 }
 
 static const char *effective_style_path(const TtViewer *viewer, const TtHeadless *run) {
+    if (viewer->style_cleared) {
+        return NULL;
+    }
     if (viewer->style_override != NULL) {
         return viewer->style_override;
     }
@@ -391,6 +398,7 @@ bool tt_viewer_set_style(TtViewer *viewer, const char *path, TtDiagnostics *diag
     }
     free(viewer->style_override);
     viewer->style_override = override_copy;
+    viewer->style_cleared = path == NULL;
     free(viewer->active_style_path);
     viewer->active_style_path = active_copy;
     viewer->style = next_style;
@@ -435,6 +443,12 @@ bool tt_viewer_reload(TtViewer *viewer, TtViewReloadTrigger trigger) {
     }
     viewer->reload.trigger = trigger;
     tt_diag_free(&viewer->reload.diags);
+    free(viewer->failed_style_path);
+    viewer->failed_style_path = NULL;
+    if (status == TT_HEADLESS_OK && !style_ok && style_path != NULL) {
+        viewer->failed_style_path = dup_str(style_path);
+        viewer->failed_style_stamp = tt_file_stamp(style_path);
+    }
     if (status != TT_HEADLESS_OK || !style_ok) {
         free_run(next);
         viewer->reload.ok = false;
@@ -485,6 +499,14 @@ bool tt_viewer_reload(TtViewer *viewer, TtViewReloadTrigger trigger) {
 }
 
 static void poll_file(TtViewer *viewer) {
+    if (viewer->failed_style_path != NULL) {
+        TtFileStamp fstamp = tt_file_stamp(viewer->failed_style_path);
+        if (!tt_file_stamp_equal(&fstamp, &viewer->failed_style_stamp)) {
+            (void)tt_viewer_reload(viewer, TT_VIEW_RELOAD_FILE);
+            tt_viewer_update_title(viewer);
+            return;
+        }
+    }
     TtFileStamp stamp = tt_file_stamp(viewer->options.scene_path);
     if (!tt_file_stamp_equal(&stamp, &viewer->stamp)) {
         uint64_t hash = 0u;
@@ -856,6 +878,7 @@ static bool on_ready(TtApp *app, void *user, char *err, size_t err_size) {
         return false;
     }
     viewer->renderer_ready = true;
+    tt_scene_renderer_set_skip_failed_meshes(&viewer->renderer, true);
     sync_renderer_style(viewer, &viewer->renderer);
     viewer->style_dirty = false;
     tt_viewer_update_title(viewer);
@@ -928,6 +951,8 @@ static void cleanup(TtViewer *viewer) {
     viewer->style_override = NULL;
     free(viewer->active_style_path);
     viewer->active_style_path = NULL;
+    free(viewer->failed_style_path);
+    viewer->failed_style_path = NULL;
     free(viewer->socket_path);
     viewer->socket_path = NULL;
 }

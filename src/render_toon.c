@@ -70,11 +70,12 @@ typedef struct ToonDrawItem {
     uint32_t uniform_index;
     bool is_builtin;
     uint32_t builtin_kind;
-    const TtToonGpuMesh *mesh;
+    uint32_t mesh_index;
     uint32_t primitive_index;
     bool cast_shadow;
     bool outline;
     bool double_sided;
+    bool mirrored;
 } ToonDrawItem;
 
 typedef struct BuiltinBuilder {
@@ -719,6 +720,11 @@ static bool create_pipelines(TtToonRenderer *t, char *err, size_t err_size) {
         desc.label = tt_gpu_string_view("toon double sided pipeline");
         desc.primitive.cullMode = WGPUCullMode_None;
         t->toon_double_sided_pipeline = wgpuDeviceCreateRenderPipeline(t->device, &desc);
+
+        desc.label = tt_gpu_string_view("toon mirrored pipeline");
+        desc.primitive.frontFace = WGPUFrontFace_CW;
+        desc.primitive.cullMode = WGPUCullMode_Back;
+        t->toon_mirrored_pipeline = wgpuDeviceCreateRenderPipeline(t->device, &desc);
     }
 
     if (outline_pl != NULL) {
@@ -746,6 +752,10 @@ static bool create_pipelines(TtToonRenderer *t, char *err, size_t err_size) {
         desc.depthStencil = &depth;
         desc.fragment = &frag;
         t->outline_pipeline = wgpuDeviceCreateRenderPipeline(t->device, &desc);
+
+        desc.label = tt_gpu_string_view("outline mirrored pipeline");
+        desc.primitive.frontFace = WGPUFrontFace_CW;
+        t->outline_mirrored_pipeline = wgpuDeviceCreateRenderPipeline(t->device, &desc);
     }
 
     if (shadow_pl != NULL) {
@@ -795,7 +805,8 @@ static bool create_pipelines(TtToonRenderer *t, char *err, size_t err_size) {
     wgpuShaderModuleRelease(shadow_mod);
 
     if (t->toon_pipeline == NULL || t->toon_double_sided_pipeline == NULL ||
-        t->outline_pipeline == NULL || t->shadow_pipeline == NULL) {
+        t->toon_mirrored_pipeline == NULL || t->outline_pipeline == NULL ||
+        t->outline_mirrored_pipeline == NULL || t->shadow_pipeline == NULL) {
         set_err(err, err_size, "could not create toon render pipelines");
         return false;
     }
@@ -936,14 +947,6 @@ static bool ensure_shadow_map(TtToonRenderer *t, uint32_t resolution, char *err,
     if (t->shadow_view != NULL && t->shadow_resolution == resolution) {
         return true;
     }
-    if (t->shadow_view != NULL) {
-        wgpuTextureViewRelease(t->shadow_view);
-        t->shadow_view = NULL;
-    }
-    if (t->shadow_texture != NULL) {
-        wgpuTextureRelease(t->shadow_texture);
-        t->shadow_texture = NULL;
-    }
     WGPUTextureDescriptor desc = WGPU_TEXTURE_DESCRIPTOR_INIT;
     desc.label = tt_gpu_string_view("toon shadow map");
     desc.usage = WGPUTextureUsage_RenderAttachment | WGPUTextureUsage_TextureBinding;
@@ -954,20 +957,40 @@ static bool ensure_shadow_map(TtToonRenderer *t, uint32_t resolution, char *err,
     desc.format = TT_TOON_SHADOW_FORMAT;
     desc.mipLevelCount = 1u;
     desc.sampleCount = 1u;
-    t->shadow_texture = wgpuDeviceCreateTexture(t->device, &desc);
-    if (t->shadow_texture == NULL) {
+    WGPUTexture texture = wgpuDeviceCreateTexture(t->device, &desc);
+    if (texture == NULL) {
         set_err(err, err_size, "could not create shadow map texture");
         return false;
     }
-    t->shadow_view = wgpuTextureCreateView(t->shadow_texture, NULL);
-    if (t->shadow_view == NULL) {
+    WGPUTextureView view = wgpuTextureCreateView(texture, NULL);
+    if (view == NULL) {
+        wgpuTextureRelease(texture);
         set_err(err, err_size, "could not create shadow map texture view");
         return false;
     }
+    WGPUTexture old_texture = t->shadow_texture;
+    WGPUTextureView old_view = t->shadow_view;
+    uint32_t old_resolution = t->shadow_resolution;
+    t->shadow_texture = texture;
+    t->shadow_view = view;
     t->shadow_resolution = resolution;
     if (t->ramp_view != NULL && !rebuild_frame_bind_group(t)) {
+        t->shadow_texture = old_texture;
+        t->shadow_view = old_view;
+        t->shadow_resolution = old_resolution;
+        wgpuTextureViewRelease(view);
+        wgpuTextureRelease(texture);
+        if (old_view != NULL) {
+            (void)rebuild_frame_bind_group(t);
+        }
         set_err(err, err_size, "could not rebuild toon frame bind group");
         return false;
+    }
+    if (old_view != NULL) {
+        wgpuTextureViewRelease(old_view);
+    }
+    if (old_texture != NULL) {
+        wgpuTextureRelease(old_texture);
     }
     return true;
 }
@@ -1160,12 +1183,16 @@ bool tt_toon_renderer_set_style(TtToonRenderer *t, const TtStyle *style, char *e
         tt_toon_renderer_clear_style(t);
         return true;
     }
+    TtStyle previous = t->style;
+    bool previous_has = t->has_style;
     t->style = *style;
     t->has_style = true;
     uint32_t res = style->shadow.map_resolution > 0u ? style->shadow.map_resolution
                                                      : TOON_DEFAULT_SHADOW_RES;
     if (!ensure_shadow_map(t, res, err, err_size) ||
         !upload_ramp_texture(t, &t->style.ramp, err, err_size)) {
+        t->style = previous;
+        t->has_style = previous_has;
         return false;
     }
     return true;
@@ -1217,6 +1244,14 @@ void tt_toon_renderer_clear_cache(TtToonRenderer *t) {
         release_gpu_mesh(&t->mesh_cache[i]);
     }
     t->mesh_cache_count = 0u;
+    for (size_t i = 0; i < t->failed_mesh_count; ++i) {
+        free(t->failed_mesh_paths[i]);
+    }
+    t->failed_mesh_count = 0u;
+}
+
+void tt_toon_renderer_set_skip_failed_meshes(TtToonRenderer *t, bool skip) {
+    t->skip_failed_meshes = skip;
 }
 
 static uint32_t hash_quantized(int32_t qx, int32_t qy, int32_t qz) {
@@ -1299,59 +1334,7 @@ static char *resolve_mesh_path(const TtToonRenderer *t, const char *raw_path) {
     if (raw_path == NULL || raw_path[0] == '\0') {
         return NULL;
     }
-    if (t->base_path[0] != '\0') {
-        char *rel = tt_path_resolve(t->base_path, raw_path);
-        if (rel != NULL) {
-            if (tt_fs_path_kind(rel) == TT_PATH_FILE) {
-                return rel;
-            }
-            free(rel);
-        }
-    }
-    if (tt_fs_path_kind(raw_path) == TT_PATH_FILE) {
-        size_t len = strlen(raw_path);
-        char *copy = malloc(len + 1u);
-        if (copy != NULL) {
-            memcpy(copy, raw_path, len + 1u);
-        }
-        return copy;
-    }
-    if (raw_path[0] != '/') {
-        size_t len = strlen(raw_path);
-        char *rooted = malloc(len + 2u);
-        if (rooted != NULL) {
-            rooted[0] = '/';
-            memcpy(rooted + 1u, raw_path, len + 1u);
-            if (tt_fs_path_kind(rooted) == TT_PATH_FILE) {
-                return rooted;
-            }
-            free(rooted);
-        }
-        const char *base = raw_path;
-        for (const char *p = raw_path; *p != '\0'; ++p) {
-            if (*p == '/' || *p == '\\') {
-                base = p + 1;
-            }
-        }
-        size_t asset_len = sizeof "/assets/" - 1u + strlen(base);
-        char *asset_path = malloc(asset_len + 1u);
-        if (asset_path != NULL) {
-            snprintf(asset_path, asset_len + 1u, "/assets/%s", base);
-            if (tt_fs_path_kind(asset_path) == TT_PATH_FILE) {
-                return asset_path;
-            }
-            free(asset_path);
-        }
-    }
-    if (t->base_path[0] != '\0') {
-        return tt_path_resolve(t->base_path, raw_path);
-    }
-    size_t len = strlen(raw_path);
-    char *fallback = malloc(len + 1u);
-    if (fallback != NULL) {
-        memcpy(fallback, raw_path, len + 1u);
-    }
-    return fallback;
+    return tt_path_resolve_asset(t->base_path, raw_path);
 }
 
 static bool upload_mesh_to_gpu(TtToonRenderer *t, const char *resolved_path, const TtMeshData *data,
@@ -1468,33 +1451,50 @@ static bool upload_mesh_to_gpu(TtToonRenderer *t, const char *resolved_path, con
     return true;
 }
 
-static const TtToonGpuMesh *get_or_load_mesh(TtToonRenderer *t, const char *raw_path, char *err,
-                                             size_t err_size) {
-    char *resolved = resolve_mesh_path(t, raw_path);
-    if (resolved == NULL) {
-        set_err(err, err_size, "mesh component has an empty path");
-        return NULL;
-    }
-    for (size_t i = 0; i < t->mesh_cache_count; ++i) {
-        if (strcmp(t->mesh_cache[i].path, resolved) == 0) {
-            free(resolved);
-            return &t->mesh_cache[i];
+static bool mesh_failed_before(const TtToonRenderer *t, const char *resolved) {
+    for (size_t i = 0; i < t->failed_mesh_count; ++i) {
+        if (strcmp(t->failed_mesh_paths[i], resolved) == 0) {
+            return true;
         }
     }
+    return false;
+}
+
+static void remember_failed_mesh(TtToonRenderer *t, char *resolved) {
+    if (t->failed_mesh_count == t->failed_mesh_capacity) {
+        size_t next = t->failed_mesh_capacity == 0u ? 4u : t->failed_mesh_capacity * 2u;
+        char **grown = realloc(t->failed_mesh_paths, next * sizeof *grown);
+        if (grown == NULL) {
+            free(resolved);
+            return;
+        }
+        t->failed_mesh_paths = grown;
+        t->failed_mesh_capacity = next;
+    }
+    t->failed_mesh_paths[t->failed_mesh_count] = resolved;
+    t->failed_mesh_count += 1u;
+}
+
+typedef enum ToonMeshLookup {
+    TOON_MESH_READY,
+    TOON_MESH_SKIPPED,
+    TOON_MESH_ERROR
+} ToonMeshLookup;
+
+static ToonMeshLookup load_mesh_into_cache(TtToonRenderer *t, char *resolved,
+                                           uint32_t *out_index, char *err, size_t err_size) {
     TtMeshData data;
     memset(&data, 0, sizeof data);
     if (!tt_mesh_load(resolved, &data, err, err_size)) {
-        free(resolved);
-        return NULL;
+        return TOON_MESH_ERROR;
     }
     if (t->mesh_cache_count == t->mesh_cache_capacity) {
         size_t next = t->mesh_cache_capacity == 0u ? 8u : t->mesh_cache_capacity * 2u;
         TtToonGpuMesh *grown = realloc(t->mesh_cache, next * sizeof *grown);
         if (grown == NULL) {
             tt_mesh_free(&data);
-            free(resolved);
             set_err(err, err_size, "out of memory growing GPU mesh cache");
-            return NULL;
+            return TOON_MESH_ERROR;
         }
         t->mesh_cache = grown;
         t->mesh_cache_capacity = next;
@@ -1502,12 +1502,40 @@ static const TtToonGpuMesh *get_or_load_mesh(TtToonRenderer *t, const char *raw_
     TtToonGpuMesh *slot = &t->mesh_cache[t->mesh_cache_count];
     bool ok = upload_mesh_to_gpu(t, resolved, &data, slot, err, err_size);
     tt_mesh_free(&data);
-    free(resolved);
     if (!ok) {
-        return NULL;
+        return TOON_MESH_ERROR;
     }
+    *out_index = (uint32_t)t->mesh_cache_count;
     t->mesh_cache_count += 1u;
-    return slot;
+    return TOON_MESH_READY;
+}
+
+static ToonMeshLookup get_or_load_mesh(TtToonRenderer *t, const char *raw_path,
+                                       uint32_t *out_index, char *err, size_t err_size) {
+    char *resolved = resolve_mesh_path(t, raw_path);
+    if (resolved == NULL) {
+        set_err(err, err_size, "mesh component has an empty path");
+        return TOON_MESH_ERROR;
+    }
+    for (size_t i = 0; i < t->mesh_cache_count; ++i) {
+        if (strcmp(t->mesh_cache[i].path, resolved) == 0) {
+            free(resolved);
+            *out_index = (uint32_t)i;
+            return TOON_MESH_READY;
+        }
+    }
+    if (mesh_failed_before(t, resolved)) {
+        free(resolved);
+        return TOON_MESH_SKIPPED;
+    }
+    ToonMeshLookup result = load_mesh_into_cache(t, resolved, out_index, err, err_size);
+    if (result == TOON_MESH_ERROR && t->skip_failed_meshes) {
+        fprintf(stderr, "%s\n", err);
+        remember_failed_mesh(t, resolved);
+        return TOON_MESH_SKIPPED;
+    }
+    free(resolved);
+    return result;
 }
 
 static void transform_of(TtWorld *world, TtComponentId transform_id, TtEntity entity,
@@ -1540,6 +1568,10 @@ static void compute_view_proj(const TtTransform *eye, const TtCamera *lens, floa
     mat4 vp;
     glm_mat4_mul(proj, view, vp);
     memcpy(out, vp, 16u * sizeof(float));
+}
+
+static bool is_mirrored(const TtTransform *tr) {
+    return tr->scale[0] * tr->scale[1] * tr->scale[2] < 0.0f;
 }
 
 static bool build_model_normal(const TtTransform *tr, mat4 out_model, mat4 out_normal) {
@@ -1752,6 +1784,7 @@ bool tt_toon_renderer_encode(TtToonRenderer *t, WGPUCommandEncoder encoder,
             item.cast_shadow = cast_shadow;
             item.outline = !is_plane;
             item.double_sided = is_plane;
+            item.mirrored = is_mirrored(&tr);
             if (!push_draw_item(&items, &item_count, &item_cap, &item)) {
                 free(items);
                 set_err(err, err_size, "out of memory collecting draw items");
@@ -1775,11 +1808,16 @@ bool tt_toon_renderer_encode(TtToonRenderer *t, WGPUCommandEncoder encoder,
             if (!build_model_normal(&tr, model, normal)) {
                 continue;
             }
-            const TtToonGpuMesh *gpu_mesh = get_or_load_mesh(t, mc->path, err, err_size);
-            if (gpu_mesh == NULL) {
+            uint32_t mesh_index = 0u;
+            ToonMeshLookup lookup = get_or_load_mesh(t, mc->path, &mesh_index, err, err_size);
+            if (lookup == TOON_MESH_ERROR) {
                 free(items);
                 return false;
             }
+            if (lookup == TOON_MESH_SKIPPED) {
+                continue;
+            }
+            const TtToonGpuMesh *gpu_mesh = &t->mesh_cache[mesh_index];
             int32_t self_blob = -1;
             if (mc->cast_shadow) {
                 float wmin[3];
@@ -1850,11 +1888,12 @@ bool tt_toon_renderer_encode(TtToonRenderer *t, WGPUCommandEncoder encoder,
                 memset(&item, 0, sizeof item);
                 item.uniform_index = item_count;
                 item.is_builtin = false;
-                item.mesh = gpu_mesh;
+                item.mesh_index = mesh_index;
                 item.primitive_index = p;
                 item.cast_shadow = mc->cast_shadow;
                 item.outline = mc->outline;
                 item.double_sided = gp->double_sided;
+                item.mirrored = is_mirrored(&tr);
                 if (!push_draw_item(&items, &item_count, &item_cap, &item)) {
                     free(items);
                     set_err(err, err_size, "out of memory collecting mesh draw items");
@@ -1961,7 +2000,8 @@ bool tt_toon_renderer_encode(TtToonRenderer *t, WGPUCommandEncoder encoder,
                 wgpuRenderPassEncoderDrawIndexed(spass, bm->index_count, 1u, bm->first_index,
                                                  bm->base_vertex, 0u);
             } else {
-                const TtToonGpuPrimitive *gp = &it->mesh->primitives[it->primitive_index];
+                const TtToonGpuPrimitive *gp =
+                    &t->mesh_cache[it->mesh_index].primitives[it->primitive_index];
                 wgpuRenderPassEncoderSetVertexBuffer(spass, 0u, gp->vertex_buffer, 0u,
                                                      WGPU_WHOLE_SIZE);
                 wgpuRenderPassEncoderSetIndexBuffer(spass, gp->index_buffer, WGPUIndexFormat_Uint32,
@@ -1997,8 +2037,13 @@ bool tt_toon_renderer_encode(TtToonRenderer *t, WGPUCommandEncoder encoder,
     for (uint32_t i = 0; i < item_count; ++i) {
         const ToonDrawItem *it = &items[i];
         uint32_t offset = it->uniform_index * t->object_stride;
-        wgpuRenderPassEncoderSetPipeline(pass, it->double_sided ? t->toon_double_sided_pipeline
-                                                                : t->toon_pipeline);
+        WGPURenderPipeline pipeline = t->toon_pipeline;
+        if (it->double_sided) {
+            pipeline = t->toon_double_sided_pipeline;
+        } else if (it->mirrored) {
+            pipeline = t->toon_mirrored_pipeline;
+        }
+        wgpuRenderPassEncoderSetPipeline(pass, pipeline);
         wgpuRenderPassEncoderSetBindGroup(pass, 1u, t->object_bind_group, 1u, &offset);
         if (it->is_builtin) {
             const TtToonBuiltinMesh *bm = &t->builtin_meshes[it->builtin_kind];
@@ -2009,12 +2054,13 @@ bool tt_toon_renderer_encode(TtToonRenderer *t, WGPUCommandEncoder encoder,
             wgpuRenderPassEncoderDrawIndexed(pass, bm->index_count, 1u, bm->first_index,
                                              bm->base_vertex, 0u);
         } else {
-            const TtToonGpuPrimitive *gp = &it->mesh->primitives[it->primitive_index];
+            const TtToonGpuMesh *mesh = &t->mesh_cache[it->mesh_index];
+            const TtToonGpuPrimitive *gp = &mesh->primitives[it->primitive_index];
             WGPUBindGroup mat_bg = t->white_material_bind_group;
             if (gp->base_color_texture >= 0 &&
-                (uint32_t)gp->base_color_texture < it->mesh->texture_count &&
-                it->mesh->textures[gp->base_color_texture].bind_group != NULL) {
-                mat_bg = it->mesh->textures[gp->base_color_texture].bind_group;
+                (uint32_t)gp->base_color_texture < mesh->texture_count &&
+                mesh->textures[gp->base_color_texture].bind_group != NULL) {
+                mat_bg = mesh->textures[gp->base_color_texture].bind_group;
             }
             wgpuRenderPassEncoderSetBindGroup(pass, 2u, mat_bg, 0u, NULL);
             wgpuRenderPassEncoderSetVertexBuffer(pass, 0u, gp->vertex_buffer, 0u, WGPU_WHOLE_SIZE);
@@ -2025,12 +2071,13 @@ bool tt_toon_renderer_encode(TtToonRenderer *t, WGPUCommandEncoder encoder,
     }
 
     if (t->style.outline.enabled && t->style.outline.width > 0.0f) {
-        wgpuRenderPassEncoderSetPipeline(pass, t->outline_pipeline);
         for (uint32_t i = 0; i < item_count; ++i) {
             const ToonDrawItem *it = &items[i];
             if (!it->outline) {
                 continue;
             }
+            wgpuRenderPassEncoderSetPipeline(pass, it->mirrored ? t->outline_mirrored_pipeline
+                                                                : t->outline_pipeline);
             uint32_t offset = it->uniform_index * t->object_stride;
             wgpuRenderPassEncoderSetBindGroup(pass, 1u, t->object_bind_group, 1u, &offset);
             if (it->is_builtin) {
@@ -2041,7 +2088,8 @@ bool tt_toon_renderer_encode(TtToonRenderer *t, WGPUCommandEncoder encoder,
                 wgpuRenderPassEncoderDrawIndexed(pass, bm->index_count, 1u, bm->first_index,
                                                  bm->base_vertex, 0u);
             } else {
-                const TtToonGpuPrimitive *gp = &it->mesh->primitives[it->primitive_index];
+                const TtToonGpuPrimitive *gp =
+                    &t->mesh_cache[it->mesh_index].primitives[it->primitive_index];
                 wgpuRenderPassEncoderSetVertexBuffer(pass, 0u, gp->vertex_buffer, 0u,
                                                      WGPU_WHOLE_SIZE);
                 wgpuRenderPassEncoderSetIndexBuffer(pass, gp->index_buffer, WGPUIndexFormat_Uint32,
@@ -2063,6 +2111,7 @@ bool tt_toon_renderer_encode(TtToonRenderer *t, WGPUCommandEncoder encoder,
 void tt_toon_renderer_release(TtToonRenderer *t) {
     tt_toon_renderer_clear_cache(t);
     free(t->mesh_cache);
+    free(t->failed_mesh_paths);
     if (t->white_material_bind_group != NULL) {
         wgpuBindGroupRelease(t->white_material_bind_group);
     }
@@ -2122,6 +2171,12 @@ void tt_toon_renderer_release(TtToonRenderer *t) {
     }
     if (t->shadow_pipeline != NULL) {
         wgpuRenderPipelineRelease(t->shadow_pipeline);
+    }
+    if (t->outline_mirrored_pipeline != NULL) {
+        wgpuRenderPipelineRelease(t->outline_mirrored_pipeline);
+    }
+    if (t->toon_mirrored_pipeline != NULL) {
+        wgpuRenderPipelineRelease(t->toon_mirrored_pipeline);
     }
     if (t->outline_pipeline != NULL) {
         wgpuRenderPipelineRelease(t->outline_pipeline);
