@@ -18,7 +18,7 @@
 #define CTL_USAGE                                                                                  \
     "usage: tattie ctl [--socket <path>] <command> [args] [--json]; commands: status, reload, "   \
     "screenshot [-o <out.png>], camera [<entity> | --pos x,y,z --look-at x,y,z | --reset], "      \
-    "spawn '<entity json>' | -, pause, resume, step [n], quit"
+    "style [<path> | --clear], spawn '<entity json>' | -, pause, resume, step [n], quit"
 #define CTL_RESPONSE_LIMIT (4u * 1024u * 1024u)
 #define CTL_TIMEOUT_MS 30000
 #define CTL_QUIT_WAIT_MS 5000
@@ -43,6 +43,7 @@ typedef struct CtlArgs {
     const char *pos;
     const char *look_at;
     bool reset;
+    bool clear_style;
 } CtlArgs;
 
 static bool parse_vec3(const char *text, double out[3]) {
@@ -116,6 +117,10 @@ static int parse_args(int argc, char **argv, bool json_mode, CtlArgs *args) {
         }
         if (strcmp(args->command, "camera") == 0 && strcmp(arg, "--reset") == 0) {
             args->reset = true;
+            continue;
+        }
+        if (strcmp(args->command, "style") == 0 && strcmp(arg, "--clear") == 0) {
+            args->clear_style = true;
             continue;
         }
         if (arg[0] == '-' && arg[1] != '\0') {
@@ -209,6 +214,24 @@ static int build_request(const CtlArgs *args, bool json_mode, TtStrBuf *req) {
         } else if (args->reset) {
             tt_sb_append(req, ",\"reset\":true");
         }
+    } else if (strcmp(cmd, "style") == 0) {
+        tt_sb_append(req, "\"style\"");
+        if (args->clear_style && args->positional_count > 0) {
+            return tt_cli_usage_error(json_mode, "ctl",
+                                      "ctl style takes either <path> or --clear, not both");
+        }
+        if (args->clear_style) {
+            tt_sb_append(req, ",\"clear\":true");
+        } else if (args->positional_count > 0) {
+            char *absolute = tt_platform_absolute_path(args->positional[0]);
+            if (absolute == NULL) {
+                tt_cli_error(json_mode, "ctl", "cannot resolve '%s'", args->positional[0]);
+                return TT_EXIT_FAILURE;
+            }
+            tt_sb_append(req, ",\"path\":");
+            tt_sb_append_json_string(req, absolute);
+            free(absolute);
+        }
     } else if (strcmp(cmd, "spawn") == 0) {
         if (args->positional_count != 1) {
             return tt_cli_usage_error(json_mode, "ctl",
@@ -244,8 +267,8 @@ static int build_request(const CtlArgs *args, bool json_mode, TtStrBuf *req) {
             tt_sb_appendf(req, ",\"count\":%llu", count);
         }
     } else {
-        static const char *const names[] = {"status", "reload", "screenshot", "camera", "spawn",
-                                            "pause",  "resume", "step",       "quit"};
+        static const char *const names[] = {"status", "reload", "screenshot", "camera", "style",
+                                            "spawn",  "pause",  "resume",     "step",   "quit"};
         const char *suggestion =
             tt_closest_name(cmd, strlen(cmd), names, sizeof names / sizeof names[0]);
         if (suggestion != NULL) {
@@ -449,6 +472,9 @@ static void print_success(const char *cmd, const TtJsoncValue *root) {
         print_camera(tt_jsonc_get(root, "camera"));
     } else if (strcmp(cmd, "camera") == 0) {
         print_camera(tt_jsonc_get(root, "camera"));
+    } else if (strcmp(cmd, "style") == 0) {
+        const char *style = tt_jsonc_string(tt_jsonc_get(root, "style"), NULL);
+        printf("style: %s\n", style != NULL ? style : "(none)");
     } else if (strcmp(cmd, "spawn") == 0) {
         format_number(tt_jsonc_get(root, "entities"), number, sizeof number);
         printf("spawned '%s' (%s entities)\n", str_field(root, "entity"), number);

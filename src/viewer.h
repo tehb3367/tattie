@@ -13,6 +13,7 @@
 #include "ipc.h"
 #include "render_scene.h"
 #include "strbuf.h"
+#include "style.h"
 
 #define TT_VIEW_MAX_CLIENTS 8u
 #define TT_VIEW_REQUEST_CAPACITY 65536u
@@ -35,6 +36,7 @@ typedef enum TtViewReloadTrigger {
 typedef struct TtViewOptions {
     const char *scene_path;
     const char *camera;
+    const char *style_path;
     uint64_t seed;
     uint32_t hz;
     int width;
@@ -82,6 +84,13 @@ typedef struct TtViewer {
     bool paused;
     TtFileStamp stamp;
     uint64_t content_hash;
+    char *style_override;
+    char *active_style_path;
+    bool has_style;
+    TtStyle style;
+    bool style_dirty;
+    TtFileStamp style_stamp;
+    uint64_t style_hash;
     double poll_timer;
     TtViewReload reload;
     double title_timer;
@@ -104,6 +113,7 @@ char *tt_view_default_socket(char *err, size_t err_size);
 void tt_viewer_eye(TtViewer *viewer, TtTransform *eye, TtCamera *lens);
 const char *tt_viewer_camera_label(const TtViewer *viewer);
 bool tt_viewer_reload(TtViewer *viewer, TtViewReloadTrigger trigger);
+bool tt_viewer_set_style(TtViewer *viewer, const char *path, TtDiagnostics *diags);
 bool tt_viewer_use_entity_camera(TtViewer *viewer, const char *name, char *err, size_t err_size);
 void tt_viewer_use_look_at(TtViewer *viewer, const float position[3], const float target[3]);
 void tt_viewer_reset_camera(TtViewer *viewer);

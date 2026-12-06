@@ -1,0 +1,31 @@
+{
+  "version": 1,
+  "scene": "scenes/camera_rigs.jsonc",
+  "seed": 1,
+  "hz": 60,
+  "cases": [
+    {
+      "name": "single step clamps orbit pitch and distance and steps follow cameras",
+      "frames": 1,
+      "expect": [
+        { "entity": "runner", "mesh.cast_shadow": true, "mesh.receive_shadow": true, "mesh.outline": false },
+        { "entity": "clamped_cam", "orbit_camera.pitch": 30, "orbit_camera.distance": 2 },
+        { "entity": "clamped_cam", "transform.position": [0, 1, 1.7320508], "tolerance": 1e-3 },
+        { "entity": "snap_cam", "transform.position": [0.0333333, 2, 4], "tolerance": 1e-3 },
+        { "entity": "chase_cam", "transform.position": [0.0030303, 2, 4], "tolerance": 1e-3 },
+        { "hash": "1d1d80c97fb816d9" }
+      ]
+    },
+    {
+      "name": "one second of orbit turntable and damped follow camera",
+      "frames": 60,
+      "expect": [
+        { "entity": "turntable_cam", "orbit_camera.yaw": 90, "tolerance": 1e-3 },
+        { "entity": "turntable_cam", "transform.position": [5, 1, 0], "transform.rotation": [0, 90, 0], "tolerance": 1e-3 },
+        { "entity": "snap_cam", "transform.position": [2, 2, 4], "tolerance": 1e-3 },
+        { "entity": "chase_cam", "transform.position": [1.66776, 2, 4], "tolerance": 1e-3 },
+        { "hash": "4c585e3eb4f3e2e1" }
+      ]
+    }
+  ]
+}

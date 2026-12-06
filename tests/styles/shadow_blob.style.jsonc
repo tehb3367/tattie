@@ -1,0 +1,38 @@
+{
+  "version": 1,
+  "name": "shadow_blob",
+  "background": [0.74, 0.88, 0.96],
+  "light": {
+    "direction": [-0.55, 0.75, 0.36],
+    "color": [1.0, 0.98, 0.90],
+    "ambient": [0.24, 0.26, 0.34],
+    "shadow_tint": [0.20, 0.22, 0.42]
+  },
+  "ramp": {
+    "filter": "nearest",
+    "stops": [
+      [0.30, 0.32, 0.48],
+      [0.74, 0.76, 0.82],
+      [1.0, 1.0, 1.0]
+    ]
+  },
+  "rim": {
+    "color": [0.95, 0.95, 0.80],
+    "power": 3.0,
+    "strength": 0.35
+  },
+  "outline": {
+    "enabled": true,
+    "width": 0.024,
+    "color": [0.06, 0.06, 0.08]
+  },
+  "shadow": {
+    "mode": "blob",
+    "blob_strength": 0.70,
+    "blob_softness": 0.35,
+    "blob_radius_scale": 1.15,
+    "map_resolution": 1024,
+    "map_bias": 0.002,
+    "map_strength": 0.0
+  }
+}

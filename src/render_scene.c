@@ -442,11 +442,29 @@ bool tt_scene_renderer_init(TtSceneRenderer *r, WGPUDevice device, WGPUQueue que
         return false;
     }
     if (!create_meshes(r, err, err_size) || !create_pipeline(r, err, err_size) ||
-        !ensure_object_capacity(r, MIN_OBJECT_CAPACITY, err, err_size)) {
+        !ensure_object_capacity(r, MIN_OBJECT_CAPACITY, err, err_size) ||
+        !tt_toon_renderer_init(&r->toon, device, queue, color_format, err, err_size)) {
         tt_scene_renderer_release(r);
         return false;
     }
     return true;
+}
+
+bool tt_scene_renderer_set_style(TtSceneRenderer *r, const TtStyle *style, char *err,
+                                 size_t err_size) {
+    return tt_toon_renderer_set_style(&r->toon, style, err, err_size);
+}
+
+void tt_scene_renderer_clear_style(TtSceneRenderer *r) {
+    tt_toon_renderer_clear_style(&r->toon);
+}
+
+void tt_scene_renderer_set_base_path(TtSceneRenderer *r, const char *scene_path) {
+    tt_toon_renderer_set_base_path(&r->toon, scene_path);
+}
+
+void tt_scene_renderer_clear_cache(TtSceneRenderer *r) {
+    tt_toon_renderer_clear_cache(&r->toon);
 }
 
 static bool ensure_depth(TtSceneRenderer *r, uint32_t width, uint32_t height) {
@@ -571,6 +589,67 @@ static WGPUColor clear_color(const TtSceneRenderer *r) {
     return color;
 }
 
+static void look_at_quat(const float eye[3], const float target[3], float out_xyzw[4]) {
+    vec3 e = {eye[0], eye[1], eye[2]};
+    vec3 c = {target[0], target[1], target[2]};
+    vec3 up = {0.0f, 1.0f, 0.0f};
+    vec3 dir;
+    glm_vec3_sub(c, e, dir);
+    float len = glm_vec3_norm(dir);
+    if (len <= 1e-6f) {
+        out_xyzw[0] = 0.0f;
+        out_xyzw[1] = 0.0f;
+        out_xyzw[2] = 0.0f;
+        out_xyzw[3] = 1.0f;
+        return;
+    }
+    if (fabsf(dir[1] / len) > 0.999f) {
+        up[0] = 0.0f;
+        up[1] = 0.0f;
+        up[2] = -1.0f;
+    }
+    mat4 view;
+    glm_lookat(e, c, up, view);
+    mat4 inv_rot;
+    glm_mat4_transpose_to(view, inv_rot);
+    inv_rot[3][0] = 0.0f;
+    inv_rot[3][1] = 0.0f;
+    inv_rot[3][2] = 0.0f;
+    inv_rot[0][3] = 0.0f;
+    inv_rot[1][3] = 0.0f;
+    inv_rot[2][3] = 0.0f;
+    inv_rot[3][3] = 1.0f;
+    versor q;
+    glm_mat4_quat(inv_rot, q);
+    glm_quat_normalize(q);
+    out_xyzw[0] = q[0];
+    out_xyzw[1] = q[1];
+    out_xyzw[2] = q[2];
+    out_xyzw[3] = q[3];
+}
+
+static bool target_position_of(TtWorld *world, TtComponentId transform_id, const char *name,
+                               float out_pos[3]) {
+    if (name == NULL || name[0] == '\0') {
+        return false;
+    }
+    TtComponentId name_id = tt_component_find(world, TT_NAME_COMPONENT);
+    if (name_id == TT_COMPONENT_INVALID) {
+        return false;
+    }
+    TtQuery q = tt_query_begin(world, &name_id, 1u);
+    while (tt_query_next(&q)) {
+        const TtName *n = tt_query_term(&q, 0u);
+        if (strcmp(n->value, name) == 0) {
+            TtTransform tr;
+            transform_of(world, transform_id, q.entity, &tr);
+            memcpy(out_pos, tr.position, 3u * sizeof(float));
+            return true;
+        }
+    }
+    return false;
+}
+
 bool tt_scene_eye_from_entity(TtWorld *world, TtEntity camera, TtTransform *eye,
                               TtCamera *lens) {
     TtComponentId camera_id = tt_component_find(world, TT_CAMERA_COMPONENT);
@@ -582,7 +661,39 @@ bool tt_scene_eye_from_entity(TtWorld *world, TtEntity camera, TtTransform *eye,
         return false;
     }
     *lens = *found;
-    transform_of(world, transform_id, camera, eye);
+    const TtTransform *existing =
+        transform_id != TT_COMPONENT_INVALID ? tt_component_get(world, camera, transform_id)
+                                             : NULL;
+    if (existing != NULL) {
+        *eye = *existing;
+        return true;
+    }
+    TtComponentId orbit_id = tt_component_find(world, TT_ORBIT_CAMERA_COMPONENT);
+    const TtOrbitCamera *orbit =
+        orbit_id != TT_COMPONENT_INVALID ? tt_component_get(world, camera, orbit_id) : NULL;
+    if (orbit != NULL) {
+        float target[3] = {orbit->target[0], orbit->target[1], orbit->target[2]};
+        (void)target_position_of(world, transform_id, orbit->target_entity, target);
+        *eye = tt_transform_identity();
+        tt_orbit_camera_compute_transform(orbit, target, eye);
+        return true;
+    }
+    TtComponentId follow_id = tt_component_find(world, TT_FOLLOW_CAMERA_COMPONENT);
+    const TtFollowCamera *follow =
+        follow_id != TT_COMPONENT_INVALID ? tt_component_get(world, camera, follow_id) : NULL;
+    if (follow != NULL) {
+        float target[3] = {0.0f, 0.0f, 0.0f};
+        (void)target_position_of(world, transform_id, follow->target_entity, target);
+        *eye = tt_transform_identity();
+        float look_at[3];
+        for (int k = 0; k < 3; ++k) {
+            eye->position[k] = target[k] + follow->offset[k];
+            look_at[k] = target[k] + follow->look_offset[k];
+        }
+        look_at_quat(eye->position, look_at, eye->rotation_xyzw);
+        return true;
+    }
+    *eye = tt_transform_identity();
     return true;
 }
 
@@ -612,6 +723,13 @@ bool tt_scene_renderer_encode_eye(TtSceneRenderer *r, WGPUCommandEncoder encoder
     if (!ensure_depth(r, width, height)) {
         set_error(err, err_size, "could not create the depth buffer");
         return false;
+    }
+    TtComponentId mesh_id = tt_component_find(world, TT_MESH_COMPONENT);
+    uint32_t mesh_count =
+        mesh_id != TT_COMPONENT_INVALID ? tt_component_instance_count(world, mesh_id) : 0u;
+    if (r->toon.has_style || mesh_count > 0u) {
+        return tt_toon_renderer_encode(&r->toon, encoder, target, r->depth_view, width, height,
+                                       world, eye, lens, &r->last_object_count, err, err_size);
     }
 
     uint32_t count = shape_id != TT_COMPONENT_INVALID ? tt_component_instance_count(world, shape_id)
@@ -693,6 +811,7 @@ bool tt_scene_renderer_encode_eye(TtSceneRenderer *r, WGPUCommandEncoder encoder
 }
 
 void tt_scene_renderer_release(TtSceneRenderer *r) {
+    tt_toon_renderer_release(&r->toon);
     if (r->depth_view != NULL) {
         wgpuTextureViewRelease(r->depth_view);
     }

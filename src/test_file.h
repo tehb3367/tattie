@@ -42,6 +42,9 @@ typedef struct TtExpectation {
     uint64_t entity_count;
     char hash[TT_TEST_HASH_DIGITS + 1u];
     char *golden_path;
+    char *style_path;
+    uint32_t style_line;
+    uint32_t style_col;
     const char *camera;
     uint32_t camera_line;
     uint32_t camera_col;
@@ -70,6 +73,9 @@ typedef struct TtTestFile {
     char *scene_path;
     uint32_t scene_line;
     uint32_t scene_col;
+    char *style_path;
+    uint32_t style_line;
+    uint32_t style_col;
     TtTestCase *cases;
     size_t case_count;
 } TtTestFile;

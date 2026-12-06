@@ -1,0 +1,56 @@
+{
+  "version": 1,
+  "style": "../styles/street.style.jsonc",
+  "entities": [
+    {
+      "name": "ground",
+      "transform": { "position": [0, 0, 0], "scale": [18, 1, 18] },
+      "shape": { "kind": "plane", "color": [0.72, 0.78, 0.62] }
+    },
+    {
+      "name": "mascot",
+      "transform": { "position": [0, 0, 0], "rotation": [0, 0, 0], "scale": [1, 1, 1] },
+      "mesh": {
+        "path": "../assets/mascot.glb",
+        "cast_shadow": true,
+        "receive_shadow": true,
+        "outline": true
+      }
+    },
+    {
+      "name": "orb",
+      "transform": { "position": [-1.55, 0.45, -0.35], "scale": [0.9, 0.9, 0.9] },
+      "shape": { "kind": "sphere", "color": [0.96, 0.42, 0.28] }
+    },
+    {
+      "name": "crate",
+      "transform": { "position": [1.55, 0.45, -0.45], "rotation": [0, 28, 0], "scale": [0.9, 0.9, 0.9] },
+      "shape": { "kind": "cube", "color": [0.98, 0.84, 0.28] }
+    },
+    {
+      "name": "orbit_cam",
+      "camera": { "fov": 40, "near": 0.1, "far": 100 },
+      "orbit_camera": {
+        "target": [0, 0.85, 0],
+        "yaw": 20,
+        "pitch": 15,
+        "distance": 4.3,
+        "min_distance": 1.8,
+        "max_distance": 14,
+        "min_pitch": -10,
+        "max_pitch": 75,
+        "yaw_speed": 30
+      }
+    },
+    {
+      "name": "follow_cam",
+      "camera": { "fov": 44, "near": 0.1, "far": 100 },
+      "follow_camera": {
+        "target_entity": "mascot",
+        "offset": [-2.4, 1.9, 3.3],
+        "look_offset": [0, 0.9, 0],
+        "damping": 8
+      }
+    }
+  ]
+}

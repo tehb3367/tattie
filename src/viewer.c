@@ -21,6 +21,7 @@
 #define VIEW_PI 3.14159265358979323846f
 #define VIEW_MAX_PITCH (89.0f * VIEW_PI / 180.0f)
 #define VIEW_ORBIT_SPEED 0.005f
+#define VIEW_KEY_ORBIT_STEP 0.08f
 #define VIEW_PAN_SPEED 0.0015f
 #define VIEW_ZOOM_STEP 0.88f
 #define VIEW_MIN_DISTANCE 0.05f
@@ -93,22 +94,38 @@ static bool scene_centroid(TtViewer *viewer, float out[3]) {
         return false;
     }
     TtComponentId shape_id = tt_component_find(world, TT_SHAPE_COMPONENT);
+    TtComponentId mesh_id = tt_component_find(world, TT_MESH_COMPONENT);
     TtComponentId transform_id = tt_component_find(world, TT_TRANSFORM_COMPONENT);
-    if (shape_id == TT_COMPONENT_INVALID || transform_id == TT_COMPONENT_INVALID) {
+    if (transform_id == TT_COMPONENT_INVALID) {
         return false;
     }
     double sum[3] = {0.0, 0.0, 0.0};
     uint32_t count = 0u;
-    TtQuery query = tt_query_begin(world, &shape_id, 1u);
-    while (tt_query_next(&query)) {
-        const TtTransform *transform = tt_component_get(world, query.entity, transform_id);
-        if (transform == NULL) {
-            continue;
+    if (shape_id != TT_COMPONENT_INVALID) {
+        TtQuery query = tt_query_begin(world, &shape_id, 1u);
+        while (tt_query_next(&query)) {
+            const TtTransform *transform = tt_component_get(world, query.entity, transform_id);
+            if (transform == NULL) {
+                continue;
+            }
+            for (int i = 0; i < 3; ++i) {
+                sum[i] += (double)transform->position[i];
+            }
+            count += 1u;
         }
-        for (int i = 0; i < 3; ++i) {
-            sum[i] += (double)transform->position[i];
+    }
+    if (mesh_id != TT_COMPONENT_INVALID) {
+        TtQuery query = tt_query_begin(world, &mesh_id, 1u);
+        while (tt_query_next(&query)) {
+            const TtTransform *transform = tt_component_get(world, query.entity, transform_id);
+            if (transform == NULL) {
+                continue;
+            }
+            for (int i = 0; i < 3; ++i) {
+                sum[i] += (double)transform->position[i];
+            }
+            count += 1u;
         }
-        count += 1u;
     }
     if (count == 0u) {
         return false;
@@ -299,6 +316,18 @@ static void free_run(TtHeadless *run) {
     }
 }
 
+static char *dup_str(const char *s) {
+    if (s == NULL) {
+        return NULL;
+    }
+    size_t len = strlen(s);
+    char *copy = malloc(len + 1u);
+    if (copy != NULL) {
+        memcpy(copy, s, len + 1u);
+    }
+    return copy;
+}
+
 static bool read_hash(const char *path, uint64_t *hash) {
     char *data = NULL;
     size_t len = 0u;
@@ -307,6 +336,73 @@ static bool read_hash(const char *path, uint64_t *hash) {
     }
     *hash = tt_agent_hash(data, len);
     free(data);
+    return true;
+}
+
+static void sync_renderer_style(TtViewer *viewer, TtSceneRenderer *renderer) {
+    tt_scene_renderer_set_base_path(renderer, viewer->options.scene_path);
+    if (viewer->has_style) {
+        char ignored[256];
+        (void)tt_scene_renderer_set_style(renderer, &viewer->style, ignored, sizeof ignored);
+    } else {
+        tt_scene_renderer_clear_style(renderer);
+    }
+}
+
+static bool load_style_path(const char *path, TtStyle *out, bool *has_style, TtDiagnostics *diags) {
+    if (path == NULL) {
+        tt_style_default(out);
+        *has_style = false;
+        return true;
+    }
+    if (!tt_style_load_file(path, out, diags)) {
+        return false;
+    }
+    *has_style = true;
+    return true;
+}
+
+static const char *effective_style_path(const TtViewer *viewer, const TtHeadless *run) {
+    if (viewer->style_override != NULL) {
+        return viewer->style_override;
+    }
+    if (viewer->options.style_path != NULL) {
+        return viewer->options.style_path;
+    }
+    if (run != NULL) {
+        return run->scene.style_path;
+    }
+    return NULL;
+}
+
+bool tt_viewer_set_style(TtViewer *viewer, const char *path, TtDiagnostics *diags) {
+    TtStyle next_style;
+    bool next_has = false;
+    if (!load_style_path(path, &next_style, &next_has, diags)) {
+        return false;
+    }
+    char *override_copy = path != NULL ? dup_str(path) : NULL;
+    char *active_copy = path != NULL ? dup_str(path) : NULL;
+    if (path != NULL && (override_copy == NULL || active_copy == NULL)) {
+        free(override_copy);
+        free(active_copy);
+        tt_diag_add(diags, TT_SEVERITY_ERROR, path, 0u, 0u, "out of memory");
+        return false;
+    }
+    free(viewer->style_override);
+    viewer->style_override = override_copy;
+    free(viewer->active_style_path);
+    viewer->active_style_path = active_copy;
+    viewer->style = next_style;
+    viewer->has_style = next_has;
+    viewer->style_dirty = true;
+    if (active_copy != NULL) {
+        viewer->style_stamp = tt_file_stamp(active_copy);
+        (void)read_hash(active_copy, &viewer->style_hash);
+    } else {
+        memset(&viewer->style_stamp, 0, sizeof viewer->style_stamp);
+        viewer->style_hash = 0u;
+    }
     return true;
 }
 
@@ -326,12 +422,20 @@ bool tt_viewer_reload(TtViewer *viewer, TtViewReloadTrigger trigger) {
         tt_diag_add(&diags, TT_SEVERITY_ERROR, path, 0u, 0u,
                     "failed to set up the simulation for this scene");
     }
+    TtStyle next_style;
+    tt_style_default(&next_style);
+    bool next_has_style = false;
+    const char *style_path = status == TT_HEADLESS_OK ? effective_style_path(viewer, next) : NULL;
+    bool style_ok = true;
+    if (status == TT_HEADLESS_OK) {
+        style_ok = load_style_path(style_path, &next_style, &next_has_style, &diags);
+    }
     if (hashed) {
         viewer->content_hash = hash;
     }
     viewer->reload.trigger = trigger;
     tt_diag_free(&viewer->reload.diags);
-    if (status != TT_HEADLESS_OK) {
+    if (status != TT_HEADLESS_OK || !style_ok) {
         free_run(next);
         viewer->reload.ok = false;
         viewer->reload.failures += 1u;
@@ -343,10 +447,31 @@ bool tt_viewer_reload(TtViewer *viewer, TtViewReloadTrigger trigger) {
         }
         return false;
     }
+    tt_camera_rig_sync(next->world);
     tt_diag_free(&diags);
     tt_diag_init(&viewer->reload.diags);
     free_run(viewer->run);
     viewer->run = next;
+    free(viewer->active_style_path);
+    viewer->active_style_path = dup_str(style_path);
+    viewer->style = next_style;
+    viewer->has_style = next_has_style;
+    viewer->style_dirty = true;
+    if (viewer->active_style_path != NULL) {
+        viewer->style_stamp = tt_file_stamp(viewer->active_style_path);
+        (void)read_hash(viewer->active_style_path, &viewer->style_hash);
+    } else {
+        memset(&viewer->style_stamp, 0, sizeof viewer->style_stamp);
+        viewer->style_hash = 0u;
+    }
+    if (trigger != TT_VIEW_RELOAD_INITIAL) {
+        if (viewer->renderer_ready) {
+            tt_scene_renderer_clear_cache(&viewer->renderer);
+        }
+        if (viewer->shot_ready) {
+            tt_scene_renderer_clear_cache(&viewer->shot_renderer);
+        }
+    }
     viewer->reload.ok = true;
     viewer->reload.loads += 1u;
     viewer->reload.entity_count = next->scene.entity_count;
@@ -361,17 +486,47 @@ bool tt_viewer_reload(TtViewer *viewer, TtViewReloadTrigger trigger) {
 
 static void poll_file(TtViewer *viewer) {
     TtFileStamp stamp = tt_file_stamp(viewer->options.scene_path);
-    if (tt_file_stamp_equal(&stamp, &viewer->stamp)) {
-        return;
+    if (!tt_file_stamp_equal(&stamp, &viewer->stamp)) {
+        uint64_t hash = 0u;
+        if (stamp.exists && read_hash(viewer->options.scene_path, &hash) &&
+            hash == viewer->content_hash) {
+            viewer->stamp = stamp;
+        } else {
+            (void)tt_viewer_reload(viewer, TT_VIEW_RELOAD_FILE);
+            tt_viewer_update_title(viewer);
+            return;
+        }
     }
-    uint64_t hash = 0u;
-    if (stamp.exists && read_hash(viewer->options.scene_path, &hash) &&
-        hash == viewer->content_hash) {
-        viewer->stamp = stamp;
-        return;
+    if (viewer->active_style_path != NULL) {
+        TtFileStamp sstamp = tt_file_stamp(viewer->active_style_path);
+        if (!tt_file_stamp_equal(&sstamp, &viewer->style_stamp)) {
+            uint64_t shash = 0u;
+            if (sstamp.exists && read_hash(viewer->active_style_path, &shash) &&
+                shash == viewer->style_hash) {
+                viewer->style_stamp = sstamp;
+                return;
+            }
+            viewer->style_stamp = sstamp;
+            TtDiagnostics diags;
+            tt_diag_init(&diags);
+            TtStyle next_style;
+            if (tt_style_load_file(viewer->active_style_path, &next_style, &diags)) {
+                viewer->style = next_style;
+                viewer->has_style = true;
+                viewer->style_dirty = true;
+                if (sstamp.exists) {
+                    (void)read_hash(viewer->active_style_path, &viewer->style_hash);
+                }
+                fprintf(stderr, "view: reloaded style %s\n", viewer->active_style_path);
+            } else {
+                tt_diag_print_all_text(stderr, &diags);
+                fprintf(stderr, "view: %s has %zu %s; keeping last good style\n",
+                        viewer->active_style_path, diags.error_count,
+                        diags.error_count == 1u ? "error" : "errors");
+            }
+            tt_diag_free(&diags);
+        }
     }
-    (void)tt_viewer_reload(viewer, TT_VIEW_RELOAD_FILE);
-    tt_viewer_update_title(viewer);
 }
 
 static const char *base_name(const char *path) {
@@ -483,6 +638,7 @@ bool tt_viewer_screenshot(TtViewer *viewer, const char *path, uint32_t *width, u
         }
         viewer->shot_ready = true;
     }
+    sync_renderer_style(viewer, &viewer->shot_renderer);
     TtTransform eye;
     TtCamera lens;
     tt_viewer_eye(viewer, &eye, &lens);
@@ -525,6 +681,81 @@ static void step_once(TtViewer *viewer) {
     tt_viewer_update_title(viewer);
 }
 
+static TtOrbitCamera *active_orbit_comp(TtViewer *viewer) {
+    TtWorld *world = world_of(viewer);
+    if (viewer->camera_mode != TT_VIEW_CAMERA_ENTITY || world == NULL ||
+        !tt_entity_is_alive(world, viewer->camera_entity)) {
+        return NULL;
+    }
+    TtComponentId orbit_id = tt_component_find(world, TT_ORBIT_CAMERA_COMPONENT);
+    if (orbit_id == TT_COMPONENT_INVALID) {
+        return NULL;
+    }
+    return tt_component_get(world, viewer->camera_entity, orbit_id);
+}
+
+static void adjust_orbit(TtViewer *viewer, float dyaw, float dpitch, float zoom_steps) {
+    TtOrbitCamera *orbit = active_orbit_comp(viewer);
+    if (orbit != NULL) {
+        orbit->yaw += dyaw;
+        float lo_p = orbit->min_pitch;
+        float hi_p = orbit->max_pitch;
+        if (lo_p > hi_p) {
+            lo_p = -VIEW_MAX_PITCH;
+            hi_p = VIEW_MAX_PITCH;
+        }
+        orbit->pitch = clampf(orbit->pitch + dpitch, lo_p, hi_p);
+        if (zoom_steps != 0.0f) {
+            float lo_d = orbit->min_distance > 0.0f ? orbit->min_distance : VIEW_MIN_DISTANCE;
+            float hi_d = orbit->max_distance > lo_d ? orbit->max_distance : VIEW_MAX_DISTANCE;
+            orbit->distance = clampf(orbit->distance * powf(VIEW_ZOOM_STEP, zoom_steps), lo_d, hi_d);
+        }
+        tt_camera_rig_sync(world_of(viewer));
+        return;
+    }
+    ensure_orbit(viewer);
+    viewer->orbit_yaw += dyaw;
+    viewer->orbit_pitch = clampf(viewer->orbit_pitch + dpitch, -VIEW_MAX_PITCH, VIEW_MAX_PITCH);
+    if (zoom_steps != 0.0f) {
+        viewer->orbit_distance = clampf(viewer->orbit_distance * powf(VIEW_ZOOM_STEP, zoom_steps),
+                                        VIEW_MIN_DISTANCE, VIEW_MAX_DISTANCE);
+    }
+}
+
+static void cycle_camera(TtViewer *viewer) {
+    TtWorld *world = world_of(viewer);
+    if (world == NULL || viewer->run == NULL) {
+        return;
+    }
+    TtComponentId cam_id = tt_component_find(world, TT_CAMERA_COMPONENT);
+    if (cam_id == TT_COMPONENT_INVALID) {
+        return;
+    }
+    const TtScene *scene = &viewer->run->scene;
+    size_t start = 0u;
+    if (viewer->camera_mode == TT_VIEW_CAMERA_ENTITY) {
+        for (size_t i = 0; i < scene->entity_count; ++i) {
+            if (scene->entities[i] == viewer->camera_entity) {
+                start = i + 1u;
+                break;
+            }
+        }
+    }
+    for (size_t k = 0; k < scene->entity_count; ++k) {
+        size_t idx = (start + k) % scene->entity_count;
+        TtEntity e = scene->entities[idx];
+        if (tt_entity_is_alive(world, e) && tt_component_has(world, e, cam_id)) {
+            const char *name = tt_scene_entity_name(world, e);
+            snprintf(viewer->camera_name, sizeof viewer->camera_name, "%s",
+                     name != NULL ? name : "");
+            viewer->camera_entity = e;
+            viewer->camera_mode = TT_VIEW_CAMERA_ENTITY;
+            tt_viewer_update_title(viewer);
+            return;
+        }
+    }
+}
+
 static void on_event(TtApp *app, void *user, const SDL_Event *event) {
     (void)app;
     TtViewer *viewer = user;
@@ -534,10 +765,13 @@ static void on_event(TtApp *app, void *user, const SDL_Event *event) {
     switch (event->type) {
     case SDL_EVENT_MOUSE_BUTTON_DOWN:
         if (event->button.button == SDL_BUTTON_LEFT) {
-            ensure_orbit(viewer);
             if ((SDL_GetModState() & SDL_KMOD_SHIFT) != 0) {
+                ensure_orbit(viewer);
                 viewer->pan_drag = true;
             } else {
+                if (active_orbit_comp(viewer) == NULL) {
+                    ensure_orbit(viewer);
+                }
                 viewer->orbit_drag = true;
             }
         } else if (event->button.button == SDL_BUTTON_RIGHT ||
@@ -555,10 +789,9 @@ static void on_event(TtApp *app, void *user, const SDL_Event *event) {
         }
         break;
     case SDL_EVENT_MOUSE_MOTION:
-        if (viewer->orbit_drag && viewer->camera_mode == TT_VIEW_CAMERA_ORBIT) {
-            viewer->orbit_yaw -= event->motion.xrel * VIEW_ORBIT_SPEED;
-            viewer->orbit_pitch = clampf(viewer->orbit_pitch + event->motion.yrel * VIEW_ORBIT_SPEED,
-                                         -VIEW_MAX_PITCH, VIEW_MAX_PITCH);
+        if (viewer->orbit_drag) {
+            adjust_orbit(viewer, -event->motion.xrel * VIEW_ORBIT_SPEED,
+                         event->motion.yrel * VIEW_ORBIT_SPEED, 0.0f);
         } else if (viewer->pan_drag && viewer->camera_mode == TT_VIEW_CAMERA_ORBIT) {
             TtTransform eye;
             orbit_eye(viewer, &eye);
@@ -577,11 +810,9 @@ static void on_event(TtApp *app, void *user, const SDL_Event *event) {
         break;
     case SDL_EVENT_MOUSE_WHEEL:
         if (event->wheel.y != 0.0f) {
-            ensure_orbit(viewer);
             float steps = event->wheel.direction == SDL_MOUSEWHEEL_FLIPPED ? -event->wheel.y
                                                                             : event->wheel.y;
-            viewer->orbit_distance = clampf(viewer->orbit_distance * powf(VIEW_ZOOM_STEP, steps),
-                                            VIEW_MIN_DISTANCE, VIEW_MAX_DISTANCE);
+            adjust_orbit(viewer, 0.0f, 0.0f, steps);
         }
         break;
     case SDL_EVENT_KEY_DOWN:
@@ -591,6 +822,20 @@ static void on_event(TtApp *app, void *user, const SDL_Event *event) {
         } else if (event->key.key == SDLK_R && !event->key.repeat) {
             tt_viewer_reset_camera(viewer);
             tt_viewer_update_title(viewer);
+        } else if (event->key.key == SDLK_C && !event->key.repeat) {
+            cycle_camera(viewer);
+        } else if (event->key.key == SDLK_LEFT) {
+            adjust_orbit(viewer, VIEW_KEY_ORBIT_STEP, 0.0f, 0.0f);
+        } else if (event->key.key == SDLK_RIGHT) {
+            adjust_orbit(viewer, -VIEW_KEY_ORBIT_STEP, 0.0f, 0.0f);
+        } else if (event->key.key == SDLK_UP) {
+            adjust_orbit(viewer, 0.0f, VIEW_KEY_ORBIT_STEP, 0.0f);
+        } else if (event->key.key == SDLK_DOWN) {
+            adjust_orbit(viewer, 0.0f, -VIEW_KEY_ORBIT_STEP, 0.0f);
+        } else if (event->key.key == SDLK_EQUALS || event->key.key == SDLK_KP_PLUS) {
+            adjust_orbit(viewer, 0.0f, 0.0f, 1.0f);
+        } else if (event->key.key == SDLK_MINUS || event->key.key == SDLK_KP_MINUS) {
+            adjust_orbit(viewer, 0.0f, 0.0f, -1.0f);
         } else if (event->key.key == SDLK_PERIOD) {
             step_once(viewer);
         } else if (event->key.key == SDLK_F5 && !event->key.repeat &&
@@ -611,6 +856,8 @@ static bool on_ready(TtApp *app, void *user, char *err, size_t err_size) {
         return false;
     }
     viewer->renderer_ready = true;
+    sync_renderer_style(viewer, &viewer->renderer);
+    viewer->style_dirty = false;
     tt_viewer_update_title(viewer);
     return true;
 }
@@ -648,6 +895,10 @@ static bool on_render(TtApp *app, void *user, WGPUCommandEncoder encoder, WGPUTe
                       uint32_t width, uint32_t height, char *err, size_t err_size) {
     (void)app;
     TtViewer *viewer = user;
+    if (viewer->style_dirty) {
+        sync_renderer_style(viewer, &viewer->renderer);
+        viewer->style_dirty = false;
+    }
     TtTransform eye;
     TtCamera lens;
     tt_viewer_eye(viewer, &eye, &lens);
@@ -673,6 +924,10 @@ static void cleanup(TtViewer *viewer) {
     free_run(viewer->run);
     viewer->run = NULL;
     tt_diag_free(&viewer->reload.diags);
+    free(viewer->style_override);
+    viewer->style_override = NULL;
+    free(viewer->active_style_path);
+    viewer->active_style_path = NULL;
     free(viewer->socket_path);
     viewer->socket_path = NULL;
 }
