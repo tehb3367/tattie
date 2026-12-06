@@ -61,18 +61,6 @@ static const char *status_name(FileStatus status) {
     return "unchanged";
 }
 
-uint64_t tt_agent_hash(const char *data, size_t len) {
-    uint64_t hash = 0xcbf29ce484222325u;
-    for (size_t i = 0; i < len; ++i) {
-        if (data[i] == '\r') {
-            continue;
-        }
-        hash ^= (uint64_t)(unsigned char)data[i];
-        hash *= 0x100000001b3u;
-    }
-    return hash;
-}
-
 bool tt_agent_text_equal(const char *a, size_t a_len, const char *b, size_t b_len) {
     size_t i = 0;
     size_t j = 0;
@@ -92,15 +80,6 @@ bool tt_agent_text_equal(const char *a, size_t a_len, const char *b, size_t b_le
         ++i;
         ++j;
     }
-}
-
-char *tt_agent_join(const char *root, const char *relative) {
-    size_t total = strlen(root) + 1u + strlen(relative) + 1u;
-    char *path = malloc(total);
-    if (path != NULL) {
-        snprintf(path, total, "%s/%s", root, relative);
-    }
-    return path;
 }
 
 const char *tt_agent_relative(const char *root, const char *path) {

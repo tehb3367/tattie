@@ -42,6 +42,7 @@ bool tt_diag_add(TtDiagnostics *diags, TtSeverity severity, const char *file, ui
 bool tt_diag_add_n(TtDiagnostics *diags, TtSeverity severity, const char *file, size_t file_len,
                    uint32_t line, uint32_t col, const char *message, size_t message_len);
 void tt_diag_hint(TtDiagnostics *diags, const char *fmt, ...) TT_PRINTF(2, 3);
+void tt_diag_hint_parse_error(TtDiagnostics *diags, const char *message);
 
 const char *tt_severity_name(TtSeverity severity);
 void tt_diag_print_text(FILE *out, const TtDiagnostic *diag);

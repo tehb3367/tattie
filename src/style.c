@@ -606,16 +606,6 @@ static void parse_shadow(StyleParser *p, const TtJsoncValue *value, TtStyle *sty
     }
 }
 
-static void hint_parse_error(TtDiagnostics *diags, const char *message) {
-    if (strncmp(message, "expected ',' or ']'", 19) == 0) {
-        tt_diag_hint(diags, "is a ',' missing after the previous array element?");
-    } else if (strncmp(message, "expected ',' or '}'", 19) == 0) {
-        tt_diag_hint(diags, "is a ',' missing after the previous key/value pair?");
-    } else if (strncmp(message, "object keys must be double-quoted", 33) == 0) {
-        tt_diag_hint(diags, "wrap the key in double quotes, e.g. \"version\": 1");
-    }
-}
-
 bool tt_style_load_buffer(const char *file, const char *src, size_t len, TtStyle *out,
                           TtDiagnostics *diags) {
     TtStyle style;
@@ -624,7 +614,7 @@ bool tt_style_load_buffer(const char *file, const char *src, size_t len, TtStyle
     TtJsoncDoc *doc = tt_jsonc_parse(src, len, &err);
     if (doc == NULL) {
         tt_diag_add(diags, TT_SEVERITY_ERROR, file, err.line, err.col, "%s", err.message);
-        hint_parse_error(diags, err.message);
+        tt_diag_hint_parse_error(diags, err.message);
         return false;
     }
     const TtJsoncValue *root = tt_jsonc_root(doc);

@@ -399,6 +399,45 @@ static const uint32_t *build_slot_order(const TtPoolView *view, uint32_t *stack_
     return order;
 }
 
+typedef struct SlotWalk {
+    const TtPoolView *view;
+    const uint32_t *order;
+    bool select_by_slot;
+    bool started;
+    uint32_t last_slot;
+} SlotWalk;
+
+static SlotWalk slot_walk_begin(const TtPoolView *view, const uint32_t *order) {
+    SlotWalk walk;
+    walk.view = view;
+    walk.order = order;
+    walk.select_by_slot = order == NULL && !view->dense_sorted_by_slot && view->count > 1u;
+    walk.started = false;
+    walk.last_slot = 0u;
+    return walk;
+}
+
+static uint32_t slot_walk_next(SlotWalk *walk, uint32_t i) {
+    if (walk->order != NULL) {
+        return walk->order[i];
+    }
+    if (!walk->select_by_slot) {
+        return i;
+    }
+    uint32_t best = 0u;
+    uint32_t best_slot = UINT32_MAX;
+    for (uint32_t d = 0u; d < walk->view->count; ++d) {
+        uint32_t slot = walk->view->dense_entities[d] & TT_ENTITY_INDEX_MASK;
+        if ((!walk->started || slot > walk->last_slot) && slot <= best_slot) {
+            best_slot = slot;
+            best = d;
+        }
+    }
+    walk->started = true;
+    walk->last_slot = best_slot;
+    return best;
+}
+
 static void update_camera_rigs(TtWorld *world, float dt, bool initial_sync) {
     if (world == NULL) {
         return;
@@ -428,8 +467,9 @@ static void update_camera_rigs(TtWorld *world, float dt, bool initial_sync) {
     if (has_orbit) {
         uint32_t *heap_order = NULL;
         const uint32_t *order = build_slot_order(&orbit_view, stack_order, 64u, &heap_order);
+        SlotWalk walk = slot_walk_begin(&orbit_view, order);
         for (uint32_t i = 0u; i < orbit_view.count; ++i) {
-            uint32_t dense = order != NULL ? order[i] : i;
+            uint32_t dense = slot_walk_next(&walk, i);
             TtEntity entity = orbit_view.dense_entities[dense];
             TtOrbitCamera *orbit =
                 (TtOrbitCamera *)(void *)(orbit_view.dense_data + (size_t)dense * orbit_view.stride);
@@ -460,8 +500,9 @@ static void update_camera_rigs(TtWorld *world, float dt, bool initial_sync) {
     if (has_follow) {
         uint32_t *heap_order = NULL;
         const uint32_t *order = build_slot_order(&follow_view, stack_order, 64u, &heap_order);
+        SlotWalk walk = slot_walk_begin(&follow_view, order);
         for (uint32_t i = 0u; i < follow_view.count; ++i) {
-            uint32_t dense = order != NULL ? order[i] : i;
+            uint32_t dense = slot_walk_next(&walk, i);
             TtEntity entity = follow_view.dense_entities[dense];
             const TtFollowCamera *follow =
                 (const TtFollowCamera *)(const void *)(follow_view.dense_data +

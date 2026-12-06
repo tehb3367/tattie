@@ -1826,54 +1826,14 @@ bool tt_mesh_load(const char *path, TtMeshData *out, char *err, size_t err_size)
     return true;
 }
 
-static bool validate_png_chunks(const unsigned char *bytes, size_t byte_len) {
-    if (byte_len < 33u) {
-        return false;
-    }
-    size_t pos = 8u;
-    bool has_idat = false;
-    bool has_iend = false;
-    while (pos + 12u <= byte_len) {
-        uint32_t clen = read_be32(bytes + pos);
-        if ((size_t)clen > byte_len - pos - 12u) {
-            return false;
-        }
-        const unsigned char *typ = bytes + pos + 4u;
-        if (memcmp(typ, "IDAT", 4u) == 0) {
-            has_idat = true;
-        } else if (memcmp(typ, "IEND", 4u) == 0) {
-            has_iend = true;
-            break;
-        }
-        pos += 12u + (size_t)clen;
-    }
-    return has_idat && has_iend;
-}
-
 static bool validate_image_bytes(const unsigned char *bytes, size_t byte_len, char *err,
                                  size_t err_size) {
-    if (bytes == NULL || byte_len == 0u || byte_len > (size_t)INT32_MAX) {
-        set_error(err, err_size, "invalid texture image size");
+    TtTextureData tex;
+    memset(&tex, 0, sizeof tex);
+    if (!decode_image_bytes(bytes, byte_len, &tex, err, err_size)) {
         return false;
     }
-    int width = 0;
-    int height = 0;
-    int channels = 0;
-    if (!stbi_info_from_memory((const stbi_uc *)bytes, (int)byte_len, &width, &height, &channels)) {
-        set_error(err, err_size, "failed to decode texture image (%s)", stbi_failure_reason());
-        return false;
-    }
-    if (width <= 0 || height <= 0 || width > MESH_MAX_TEXTURE_SIDE ||
-        height > MESH_MAX_TEXTURE_SIDE) {
-        set_error(err, err_size, "unsupported texture size %dx%d", width, height);
-        return false;
-    }
-    if (byte_len >= 8u && memcmp(bytes, "\x89PNG\r\n\x1a\n", 8u) == 0) {
-        if (!validate_png_chunks(bytes, byte_len)) {
-            set_error(err, err_size, "failed to decode texture image (truncated PNG)");
-            return false;
-        }
-    }
+    free(tex.pixels);
     return true;
 }
 

@@ -616,16 +616,6 @@ static void init_build(SceneBuild *build, const char *file, TtDiagnostics *diags
     build->ok = true;
 }
 
-static void hint_parse_error(TtDiagnostics *diags, const char *message) {
-    if (strncmp(message, "expected ',' or ']'", 19) == 0) {
-        tt_diag_hint(diags, "is a ',' missing after the previous array element?");
-    } else if (strncmp(message, "expected ',' or '}'", 19) == 0) {
-        tt_diag_hint(diags, "is a ',' missing after the previous key/value pair?");
-    } else if (strncmp(message, "object keys must be double-quoted", 33) == 0) {
-        tt_diag_hint(diags, "wrap the key in double quotes, e.g. \"version\": 1");
-    }
-}
-
 bool tt_scene_load_doc(TtWorld *world, const char *file, const TtJsoncDoc *doc, TtScene *scene,
                        TtDiagnostics *diags) {
     if (scene != NULL) {
@@ -702,7 +692,7 @@ bool tt_scene_load_buffer(TtWorld *world, const char *file, const char *src, siz
     TtJsoncDoc *doc = tt_jsonc_parse(src, len, &err);
     if (doc == NULL) {
         tt_diag_add(diags, TT_SEVERITY_ERROR, file, err.line, err.col, "%s", err.message);
-        hint_parse_error(diags, err.message);
+        tt_diag_hint_parse_error(diags, err.message);
         return false;
     }
     bool ok = tt_scene_load_doc(world, file, doc, scene, diags);
@@ -760,7 +750,7 @@ bool tt_scene_spawn_buffer(TtWorld *world, TtScene *scene, const char *file, con
     TtJsoncDoc *doc = tt_jsonc_parse(src, len, &err);
     if (doc == NULL) {
         tt_diag_add(diags, TT_SEVERITY_ERROR, file, err.line, err.col, "%s", err.message);
-        hint_parse_error(diags, err.message);
+        tt_diag_hint_parse_error(diags, err.message);
         return false;
     }
     SceneBuild build;

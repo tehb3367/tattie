@@ -244,3 +244,13 @@ void tt_join_names(char *buf, size_t size, const char *const *names, size_t coun
         used += (size_t)written;
     }
 }
+
+void tt_diag_hint_parse_error(TtDiagnostics *diags, const char *message) {
+    if (strncmp(message, "expected ',' or ']'", 19) == 0) {
+        tt_diag_hint(diags, "is a ',' missing after the previous array element?");
+    } else if (strncmp(message, "expected ',' or '}'", 19) == 0) {
+        tt_diag_hint(diags, "is a ',' missing after the previous key/value pair?");
+    } else if (strncmp(message, "object keys must be double-quoted", 33) == 0) {
+        tt_diag_hint(diags, "wrap the key in double quotes, e.g. \"version\": 1");
+    }
+}

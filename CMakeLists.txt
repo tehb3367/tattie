@@ -68,6 +68,7 @@ add_executable(tattie
   src/file_stamp.c
   src/viewer.c
   src/viewer_ctl.c
+  src/agent_util.c
 )
 
 if(EMSCRIPTEN)
