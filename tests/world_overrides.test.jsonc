@@ -1,0 +1,36 @@
+{
+  "version": 1,
+  "scene": "worlds/island_override.world.jsonc",
+  "seed": 1,
+  "hz": 60,
+  "frames": 0,
+  "cases": [
+    {
+      "name": "separate override layer applies height tweaks, moves, removes, and adds props",
+      "expect": [
+        { "entity_count": 306 },
+        { "hash": "ec1354c3bc9d71c5" },
+        { "entity": "rocks_0", "alive": false },
+        {
+          "entity": "trees_0",
+          "transform.position": [5.5, 7.262041, 4.5],
+          "transform.scale": [1.7, 1.7, 1.7],
+          "tolerance": 0.001
+        },
+        {
+          "entity": "hero_cherry",
+          "transform.position": [0, 11.437163, 0],
+          "transform.scale": [1.8, 1.8, 1.8],
+          "tolerance": 0.001
+        },
+        {
+          "entity": "island_mascot",
+          "transform.position": [2.8, 8.767406, 3.2],
+          "mesh.path": "../../assets/mascot.glb",
+          "tolerance": 0.001
+        },
+        { "shot": "golden/world-island-overrides.png", "camera": "orbit", "size": [480, 270] }
+      ]
+    }
+  ]
+}

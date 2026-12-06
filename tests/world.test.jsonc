@@ -1,0 +1,39 @@
+{
+  "version": 1,
+  "scene": "../worlds/island.world.jsonc",
+  "seed": 1,
+  "hz": 60,
+  "frames": 0,
+  "cases": [
+    {
+      "name": "seed 42 island builds deterministically with aerial camera",
+      "expect": [
+        { "entity_count": 318 },
+        { "hash": "eda8a15e3c21e20d" },
+        { "entity": "terrain", "alive": true },
+        { "entity": "water", "alive": true },
+        { "entity": "aerial", "camera.fov": 45, "orbit_camera.distance": 74 },
+        { "entity": "orbit", "camera.fov": 50, "orbit_camera.distance": 44 },
+        { "entity": "trees_0", "transform.position": [1.1568336, 5.319489, -11.025032], "tolerance": 0.001 },
+        { "shot": "golden/world-island-aerial.png", "camera": "aerial", "size": [480, 270] }
+      ]
+    },
+    {
+      "name": "seed 42 island orbit camera view",
+      "expect": [
+        { "shot": "golden/world-island-orbit.png", "camera": "orbit", "size": [480, 270] }
+      ]
+    },
+    {
+      "name": "seed 42 island renders in street style",
+      "expect": [
+        {
+          "shot": "golden/world-island-street.png",
+          "camera": "aerial",
+          "style": "../styles/street.style.jsonc",
+          "size": [480, 270]
+        }
+      ]
+    }
+  ]
+}
