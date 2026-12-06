@@ -36,23 +36,8 @@ else()
   tattie_use_sdl3(TATTIE_SDL3_TARGET)
 endif()
 
-set(TATTIE_GENERATED_DIR ${CMAKE_BINARY_DIR}/generated)
-set(TATTIE_SKILL_TEMPLATE ${CMAKE_CURRENT_SOURCE_DIR}/src/agent/SKILL.md.in)
-set(TATTIE_SKILL_LINES ${TATTIE_GENERATED_DIR}/agent_skill_lines.inc)
-set(TATTIE_EMBED_SKILL ${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_skill.cmake)
-
-add_custom_command(
-  OUTPUT ${TATTIE_SKILL_LINES}
-  COMMAND ${CMAKE_COMMAND} -E make_directory ${TATTIE_GENERATED_DIR}
-  COMMAND ${CMAKE_COMMAND} -DINPUT=${TATTIE_SKILL_TEMPLATE} -DOUTPUT=${TATTIE_SKILL_LINES} -P ${TATTIE_EMBED_SKILL}
-  DEPENDS ${TATTIE_SKILL_TEMPLATE} ${TATTIE_EMBED_SKILL}
-  COMMENT "Embedding src/agent/SKILL.md.in"
-  VERBATIM
-)
-
 add_executable(tattie
   src/main.c
-  src/cli.c
   src/jsonc.c
   src/ecs.c
   src/components.c
@@ -64,57 +49,75 @@ add_executable(tattie
   src/scene.c
   src/scene_file.c
   src/style.c
-  src/cmd_build.c
-  src/cmd_check.c
-  src/cmd_inspect.c
-  src/cmd_run.c
-  src/cmd_test.c
   src/detmath.c
   src/headless.c
-  src/test_file.c
   src/world_state.c
   src/rng.c
   src/sim.c
   src/strbuf.c
   src/json_tree.c
   src/platform.c
-  src/cmd_agent.c
-  src/agent_skill.c
-  src/agent_hooks.c
   src/gpu.c
-  src/gpu_info.c
   src/gpu_surface.c
   src/gpu_surface_sdl.c
-  src/render_triangle.c
   src/app.c
-  src/cmd_gpu_info.c
-  src/cmd_triangle.c
-  src/cmd_serve.c
   src/render_scene.c
   src/render_toon.c
-  src/offscreen.c
-  src/png.c
   src/mesh.c
-  src/image_diff.c
-  src/cmd_shot.c
   src/ipc.c
   src/file_stamp.c
   src/viewer.c
   src/viewer_ctl.c
-  src/cmd_view.c
-  src/cmd_ctl.c
-  ${TATTIE_SKILL_LINES}
 )
 
 if(EMSCRIPTEN)
   target_sources(tattie PRIVATE src/app_driver_web.c)
 else()
-  target_sources(tattie PRIVATE src/app_driver_native.c)
+  set(TATTIE_GENERATED_DIR ${CMAKE_BINARY_DIR}/generated)
+  set(TATTIE_SKILL_TEMPLATE ${CMAKE_CURRENT_SOURCE_DIR}/src/agent/SKILL.md.in)
+  set(TATTIE_SKILL_LINES ${TATTIE_GENERATED_DIR}/agent_skill_lines.inc)
+  set(TATTIE_EMBED_SKILL ${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_skill.cmake)
+
+  add_custom_command(
+    OUTPUT ${TATTIE_SKILL_LINES}
+    COMMAND ${CMAKE_COMMAND} -E make_directory ${TATTIE_GENERATED_DIR}
+    COMMAND ${CMAKE_COMMAND} -DINPUT=${TATTIE_SKILL_TEMPLATE} -DOUTPUT=${TATTIE_SKILL_LINES} -P ${TATTIE_EMBED_SKILL}
+    DEPENDS ${TATTIE_SKILL_TEMPLATE} ${TATTIE_EMBED_SKILL}
+    COMMENT "Embedding src/agent/SKILL.md.in"
+    VERBATIM
+  )
+
+  target_sources(tattie PRIVATE
+    src/cli.c
+    src/cmd_build.c
+    src/cmd_check.c
+    src/cmd_inspect.c
+    src/cmd_run.c
+    src/cmd_test.c
+    src/test_file.c
+    src/cmd_agent.c
+    src/agent_skill.c
+    src/agent_hooks.c
+    src/gpu_info.c
+    src/render_triangle.c
+    src/cmd_gpu_info.c
+    src/cmd_triangle.c
+    src/cmd_serve.c
+    src/offscreen.c
+    src/png.c
+    src/image_diff.c
+    src/cmd_shot.c
+    src/cmd_view.c
+    src/cmd_ctl.c
+    src/app_driver_native.c
+    ${TATTIE_SKILL_LINES}
+  )
+
+  target_include_directories(tattie PRIVATE ${TATTIE_GENERATED_DIR})
 endif()
 
 target_include_directories(tattie PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/src
-  ${TATTIE_GENERATED_DIR}
 )
 
 target_include_directories(tattie SYSTEM PRIVATE
@@ -148,13 +151,29 @@ if(EMSCRIPTEN)
     LINKER_LANGUAGE CXX
     LINK_DEPENDS "${TATTIE_WEB_SHELL};${TATTIE_WEB_SCENES};${TATTIE_WEB_ASSETS};${TATTIE_WEB_STYLES}"
   )
-  target_compile_options(tattie PRIVATE "--use-port=${TATTIE_EMDAWNWEBGPU_PORT}" "--use-port=sdl3")
+  target_compile_options(tattie PRIVATE
+    -Oz
+    -flto
+    "--use-port=${TATTIE_EMDAWNWEBGPU_PORT}"
+    "--use-port=sdl3"
+  )
   target_link_options(tattie PRIVATE
+    -Oz
+    -flto
     "--use-port=${TATTIE_EMDAWNWEBGPU_PORT}"
     "--use-port=sdl3"
     "--shell-file=${TATTIE_WEB_SHELL}"
     "-sENVIRONMENT=web"
     "-sALLOW_MEMORY_GROWTH=1"
+    "-sMALLOC=emmalloc"
+    "-sASSERTIONS=0"
+    "-sNO_EXIT_RUNTIME=1"
+    "-sSUPPORT_LONGJMP=0"
+    "-sMIN_CHROME_VERSION=113000"
+    "-sMIN_SAFARI_VERSION=170000"
+    "-sMIN_FIREFOX_VERSION=120000"
+    "-sINCOMING_MODULE_JS_API=canvas,print,printErr,onAbort,noInitialRun"
+    "SHELL:--closure 1"
     "--embed-file=${CMAKE_CURRENT_SOURCE_DIR}/scenes@/scenes"
     "--embed-file=${CMAKE_CURRENT_SOURCE_DIR}/assets@/assets"
     "--embed-file=${CMAKE_CURRENT_SOURCE_DIR}/styles@/styles"

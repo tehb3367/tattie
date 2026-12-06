@@ -10,21 +10,123 @@ def png_chunk(chunk_type, data):
     return struct.pack(">I", len(data)) + chunk + struct.pack(">I", zlib.crc32(chunk) & 0xFFFFFFFF)
 
 
+def paeth_predictor(a, b, c):
+    p = a + b - c
+    pa = abs(p - a)
+    pb = abs(p - b)
+    pc = abs(p - c)
+    if pa <= pb and pa <= pc:
+        return a
+    if pb <= pc:
+        return b
+    return c
+
+
+def filter_png_row(row, prev, bpp, filter_type):
+    n = len(row)
+    out = bytearray(n + 1)
+    out[0] = filter_type
+    if filter_type == 0:
+        out[1:] = row
+    elif filter_type == 1:
+        for i in range(n):
+            a = row[i - bpp] if i >= bpp else 0
+            out[i + 1] = (row[i] - a) & 0xFF
+    elif filter_type == 2:
+        for i in range(n):
+            b = prev[i] if prev is not None else 0
+            out[i + 1] = (row[i] - b) & 0xFF
+    elif filter_type == 3:
+        for i in range(n):
+            a = row[i - bpp] if i >= bpp else 0
+            b = prev[i] if prev is not None else 0
+            out[i + 1] = (row[i] - ((a + b) >> 1)) & 0xFF
+    elif filter_type == 4:
+        for i in range(n):
+            a = row[i - bpp] if i >= bpp else 0
+            b = prev[i] if prev is not None else 0
+            c = prev[i - bpp] if (prev is not None and i >= bpp) else 0
+            out[i + 1] = (row[i] - paeth_predictor(a, b, c)) & 0xFF
+    return bytes(out)
+
+
+def compress_png_idat(raw_bytes):
+    best = zlib.compress(raw_bytes, 9)
+    for strategy in (zlib.Z_DEFAULT_STRATEGY, zlib.Z_FILTERED, zlib.Z_RLE):
+        for mem_level in (8, 9):
+            compressor = zlib.compressobj(9, zlib.DEFLATED, 15, mem_level, strategy)
+            candidate = compressor.compress(raw_bytes) + compressor.flush()
+            if len(candidate) < len(best):
+                best = candidate
+    return best
+
+
+def build_png_from_pixels(width, height, pixels, bpp, color_type, extra_chunks=b""):
+    stride = width * bpp
+    ihdr = struct.pack(">IIBBBBB", width, height, 8, color_type, 0, 0, 0)
+    header = b"\x89PNG\r\n\x1a\n" + png_chunk(b"IHDR", ihdr) + extra_chunks
+    iend = png_chunk(b"IEND", b"")
+    best_png = None
+    for mode in (0, 1, 2, 3, 4, "adaptive"):
+        raw = bytearray()
+        prev = None
+        for y in range(height):
+            row = pixels[y * stride : (y + 1) * stride]
+            if mode == "adaptive":
+                best_row = None
+                best_score = 1 << 60
+                for ft in range(5):
+                    cand = filter_png_row(row, prev, bpp, ft)
+                    score = sum(x if x < 128 else 256 - x for x in cand[1:])
+                    if score < best_score:
+                        best_score = score
+                        best_row = cand
+                raw.extend(best_row)
+            else:
+                raw.extend(filter_png_row(row, prev, bpp, mode))
+            prev = row
+        candidate = header + png_chunk(b"IDAT", compress_png_idat(bytes(raw))) + iend
+        if best_png is None or len(candidate) < len(best_png):
+            best_png = candidate
+    return best_png
+
+
 def encode_png_rgba(width, height, rgba_bytes):
-    raw = bytearray()
-    stride = width * 4
-    for y in range(height):
-        raw.append(0)
-        start = y * stride
-        raw.extend(rgba_bytes[start : start + stride])
-    ihdr = struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0)
-    idat = zlib.compress(bytes(raw), 9)
-    return (
-        b"\x89PNG\r\n\x1a\n"
-        + png_chunk(b"IHDR", ihdr)
-        + png_chunk(b"IDAT", idat)
-        + png_chunk(b"IEND", b"")
-    )
+    pixel_count = width * height
+    opaque = all(rgba_bytes[i] == 255 for i in range(3, len(rgba_bytes), 4))
+    if not opaque:
+        return build_png_from_pixels(width, height, rgba_bytes, 4, 6)
+
+    rgb = bytearray(pixel_count * 3)
+    rgb[0::3] = rgba_bytes[0::4]
+    rgb[1::3] = rgba_bytes[1::4]
+    rgb[2::3] = rgba_bytes[2::4]
+    rgb_bytes = bytes(rgb)
+    best_png = build_png_from_pixels(width, height, rgb_bytes, 3, 2)
+
+    palette_map = {}
+    palette = bytearray()
+    indices = bytearray(pixel_count)
+    fits_palette = True
+    for i in range(pixel_count):
+        color = rgb_bytes[i * 3 : i * 3 + 3]
+        idx = palette_map.get(color)
+        if idx is None:
+            if len(palette_map) >= 256:
+                fits_palette = False
+                break
+            idx = len(palette_map)
+            palette_map[color] = idx
+            palette.extend(color)
+        indices[i] = idx
+
+    if fits_palette:
+        plte_chunk = png_chunk(b"PLTE", bytes(palette))
+        pal_png = build_png_from_pixels(width, height, bytes(indices), 1, 3, plte_chunk)
+        if len(pal_png) < len(best_png):
+            best_png = pal_png
+
+    return best_png
 
 
 def clamp01(x):
@@ -712,8 +814,11 @@ def pack_glb(out_path, debug_tex_dir=None):
             norm_bytes.extend(struct.pack("<fff", n[0], n[1], n[2]))
         for uv in uvs:
             uv_bytes.extend(struct.pack("<ff", uv[0], uv[1]))
+        use_u16 = len(positions) <= 65535
+        idx_fmt = "<H" if use_u16 else "<I"
+        idx_component_type = 5123 if use_u16 else 5125
         for i in indices:
-            idx_bytes.extend(struct.pack("<I", i))
+            idx_bytes.extend(struct.pack(idx_fmt, i))
 
         pos_bv = add_buffer_view(pos_bytes, 34962)
         norm_bv = add_buffer_view(norm_bytes, 34962)
@@ -753,7 +858,7 @@ def pack_glb(out_path, debug_tex_dir=None):
         accessors.append(
             {
                 "bufferView": idx_bv,
-                "componentType": 5125,
+                "componentType": idx_component_type,
                 "count": len(indices),
                 "type": "SCALAR",
             }

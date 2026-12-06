@@ -40,7 +40,7 @@
       "displayName": "Web (Emscripten)",
       "binaryDir": "${sourceDir}/build/web",
       "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_BUILD_TYPE": "MinSizeRel",
         "TATTIE_SANITIZERS": "OFF",
         "TATTIE_WEB": "ON"
       }
