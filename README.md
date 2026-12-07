@@ -120,7 +120,7 @@ Scenes are JSONC files (comments and trailing commas allowed). Each entity is an
 
 ## Live viewer
 
-`tattie view <scene>` opens a window (raised to the front) and runs the scene in real time: the fixed-step simulation advances from wall-clock time, and the title shows the scene, camera and frame. It is built on the same per-frame callback as everything else (`tt_app_frame`), so the web build runs it unchanged under `emscripten_set_main_loop_arg`.
+`tattie view <scene>` opens a window (raised to the front) and runs the scene in real time: the fixed-step simulation advances from wall-clock time, and the title shows the scene, camera, frame and frames per second (the web page also shows fps and frame time in the top-left corner). It is built on the same per-frame callback as everything else (`tt_app_frame`), so the web build runs it unchanged under `emscripten_set_main_loop_arg`.
 
 ```sh
 ./build/debug/tattie view scenes/demo.jsonc                    # Esc or close to quit

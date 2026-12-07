@@ -13,8 +13,13 @@
 #include "platform.h"
 #include "png.h"
 
+#if defined(TATTIE_PLATFORM_WEB)
+#include <emscripten/emscripten.h>
+#endif
+
 #define VIEW_POLL_SECONDS 0.25
 #define VIEW_TITLE_SECONDS 0.25
+#define VIEW_FPS_SECONDS 0.5
 #define VIEW_DEFAULT_FOV_RADIANS 1.04719755f
 #define VIEW_DEFAULT_NEAR 0.1f
 #define VIEW_DEFAULT_FAR 1000.0f
@@ -613,6 +618,10 @@ void tt_viewer_update_title(TtViewer *viewer) {
         int n = snprintf(title + at, sizeof title - at, " - paused");
         at = n > 0 && at + (size_t)n < sizeof title ? at + (size_t)n : strlen(title);
     }
+    if (viewer->fps > 0.0 && at < sizeof title) {
+        int n = snprintf(title + at, sizeof title - at, " - %.0f fps", viewer->fps);
+        at = n > 0 && at + (size_t)n < sizeof title ? at + (size_t)n : strlen(title);
+    }
     if (!viewer->reload.ok && at < sizeof title) {
         size_t errors = viewer->reload.diags.error_count;
         snprintf(title + at, sizeof title - at,
@@ -916,6 +925,20 @@ static bool on_ready(TtApp *app, void *user, char *err, size_t err_size) {
     return true;
 }
 
+static void publish_fps(const TtViewer *viewer) {
+#if defined(TATTIE_PLATFORM_WEB)
+    char script[256];
+    double ms = viewer->fps > 0.0 ? 1000.0 / viewer->fps : 0.0;
+    snprintf(script, sizeof script,
+             "var e=document.getElementById('fps');if(e){e.textContent='%.0f fps  %.1f ms';"
+             "e.style.display='block';}",
+             viewer->fps, ms);
+    emscripten_run_script(script);
+#else
+    (void)viewer;
+#endif
+}
+
 static void on_update(TtApp *app, void *user, double seconds) {
     (void)app;
     TtViewer *viewer = user;
@@ -933,10 +956,11 @@ static void on_update(TtApp *app, void *user, double seconds) {
         tt_viewer_ctl_poll(viewer, seconds);
     }
     viewer->fps_timer += seconds;
-    if (viewer->fps_timer >= 1.0) {
+    if (viewer->fps_timer >= VIEW_FPS_SECONDS) {
         viewer->fps = (double)viewer->fps_frames / viewer->fps_timer;
         viewer->fps_timer = 0.0;
         viewer->fps_frames = 0u;
+        publish_fps(viewer);
     }
     viewer->title_timer += seconds;
     if (viewer->title_timer >= VIEW_TITLE_SECONDS) {
